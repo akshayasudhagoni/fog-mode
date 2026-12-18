@@ -2,5 +2,5 @@ node_modules/
 .env
 .env.local
 aws/.aws-sam/
-aws/env.json
 dist/
+aws/env.json
