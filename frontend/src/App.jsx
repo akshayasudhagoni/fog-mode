@@ -270,6 +270,7 @@ function App() {
   const [notificationPermission, setNotificationPermission] = useState(
     typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
   );
+  const [toast, setToast] = useState(null);
 
   const [savedJourneys, setSavedJourneys] = useState(() => {
     try {
@@ -315,6 +316,14 @@ function App() {
   const [altErrors, setAltErrors] = useState({});
   const [dbHolidays, setDbHolidays] = useState([]);
 
+  function showToast(title, message, type = "info") {
+    const id = Date.now();
+    setToast({ title, message, type, id });
+    setTimeout(() => {
+      setToast((curr) => (curr && curr.id === id ? null : curr));
+    }, 4000);
+  }
+
   function pushNotification(title, body, tone = "info") {
     const entry = {
       id: Date.now() + Math.random(),
@@ -328,6 +337,15 @@ function App() {
       localStorage.setItem("fogmode_notifications", JSON.stringify(next));
       return next;
     });
+    const toastType =
+      tone === "critical" || tone === "high"
+        ? "danger"
+        : tone === "moderate"
+        ? "warning"
+        : tone === "safe"
+        ? "success"
+        : "info";
+    showToast(title, body, toastType);
     if (alertsEnabled && notificationPermission === "granted") {
       new Notification(title, { body });
     }
@@ -342,6 +360,7 @@ function App() {
     if (alertsEnabled) {
       setAlertsEnabled(false);
       localStorage.setItem("fogmode_alerts_enabled", "false");
+      showToast("Alerts paused", "Fog Mode won't send live browser notifications.", "info");
       return;
     }
     if (typeof window === "undefined" || !("Notification" in window)) {
@@ -425,6 +444,50 @@ function App() {
       method: "DELETE"
     }).catch((err) => console.error("Sync delete error:", err));
   }
+
+  function loadDemoJourney() {
+  const sc = { code: "SC", name: "Secunderabad Jn", lat: 17.4344, lng: 78.5016 };
+  const vskp = { code: "VSKP", name: "Visakhapatnam Jn", lat: 17.7215, lng: 83.2896 };
+
+  setSource(sc.name);
+  setSourceStation(sc);
+  setDestination(vskp.name);
+  setDestinationStation(vskp);
+  setJourneyDate(getTodayDateString());
+
+  setLegs([
+    {
+      ...makeEmptyLeg(1),
+      train: "12704 - FALAKNUMA EXP",
+      trainNumber: "12704",
+      trainName: "FALAKNUMA EXP",
+      from: "SC",
+      to: "BZA",
+      departure: "15:55",
+      arrival: "21:20",
+      liveStatus: {
+        runningStatus: "Delayed",
+        currentStation: "Khammam (KMT)",
+        delayMinutes: 45,
+        lastUpdated: "Just now"
+      }
+    },
+    {
+      ...makeEmptyLeg(2),
+      train: "12728 - GODAVARI EXP",
+      trainNumber: "12728",
+      trainName: "GODAVARI EXP",
+      from: "BZA",
+      to: "VSKP",
+      departure: "21:40",
+      arrival: "05:35"
+    }
+  ]);
+
+  setResult(null);
+  setAltTrains({});
+  showToast("Demo Journey Loaded", "Secunderabad → Vijayawada → Visakhapatnam (45 min delay simulated).", "info");
+}
 
   async function findAlternativeTrains(connectionItem) {
     const legIdx = connectionItem.number - 1;
@@ -990,6 +1053,20 @@ function App() {
     const arrPf = getStationInfo(cur, cur.to)?.platform;
     const depPf = getStationInfo(next, next.from)?.platform;
     if (arrPf && depPf) {
+      const p1Nums = String(arrPf).match(/\d+/g)?.map(Number) || [];
+      const p2Nums = String(depPf).match(/\d+/g)?.map(Number) || [];
+      if (p1Nums.length && p2Nums.length) {
+        // Worst-case platform gap (e.g., 5 -> "6;7" uses 5 -> 7 = 2 platforms apart)
+        const diff = Math.max(
+          ...p1Nums.flatMap((a) => p2Nums.map((b) => Math.abs(a - b)))
+        );
+        const minutes = diff === 0 ? 4 : diff === 1 ? 8 : Math.min(24, 10 + diff * 2);
+        return {
+          minutes,
+          reason: `Platform ${arrPf} to ${depPf} (up to ${diff} platform${diff > 1 ? "s" : ""} apart)`,
+          platformConfirmed: p1Nums.length === 1 && p2Nums.length === 1
+        };
+      }
       return String(arrPf).trim() === String(depPf).trim()
         ? { minutes: 4, reason: `Same platform (${arrPf})`, platformConfirmed: true }
         : { minutes: 12, reason: `Platform ${arrPf} to ${depPf}`, platformConfirmed: true };
@@ -1223,6 +1300,10 @@ function App() {
         <div className="sidebar-bottom">
           <div className="status-dot" />
           <span>Loko API connected</span>
+          <div className="aws-badge">
+  <span>AWS Serverless</span>
+  <small>API GW · Lambda · DynamoDB · EventBridge</small>
+</div>
         </div>
       </aside>
 
@@ -1350,12 +1431,14 @@ function App() {
             </section>
 
             <section className="section-heading">
-              <div>
-                <h2>{t.planHeading}</h2>
-                <p>{t.planSub}</p>
-              </div>
-              <span className="step-label">01 / PLAN</span>
-            </section>
+  <div>
+    <h2>{t.planHeading}</h2>
+    <p>{t.planSub}</p>
+  </div>
+  <button type="button" className="demo-btn" onClick={loadDemoJourney}>
+    Try Demo Journey
+  </button>
+</section>
 
             <section className="planner-card">
               <div className="route-fields">
@@ -1917,6 +2000,23 @@ function App() {
                                             {alt.departure ? ` · Departs ${alt.departure}` : ""}
                                             {alt.arrival ? ` → Arrives ${alt.arrival}` : ""}
                                             {alt.platform ? ` (PF ${alt.platform})` : ""}
+                                            {" "}
+<a
+  href="https://www.irctc.co.in/nget/train-search"
+  target="_blank"
+  rel="noopener noreferrer"
+  className="irctc-link"
+  onClick={() => {
+    const legIdx = item.number - 1;
+    const fromCode = legs[legIdx + 1]?.from || legs[legIdx]?.to || "";
+    const toCode = legs[legIdx + 1]?.to || destinationStation?.code || "";
+    const text = `${alt.trainNumber} (${fromCode} -> ${toCode})`;
+    navigator.clipboard?.writeText(text);
+    showToast("Copied for IRCTC", `${text} copied — paste it on IRCTC.`, "info");
+  }}
+>
+  Book on IRCTC ↗
+</a>
                                           </li>
                                         ))}
                                       </ul>
@@ -1953,6 +2053,13 @@ function App() {
 
         <footer>FOG MODE · Smarter journeys, fewer surprises.</footer>
       </main>
+
+      {toast && (
+        <div className={`toast-popup toast-${toast.type}`}>
+          <strong>{toast.title}</strong>
+          <p>{toast.message}</p>
+        </div>
+      )}
     </div>
   );
 }

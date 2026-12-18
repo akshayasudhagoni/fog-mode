@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Fog Mode - Serverless Backend (DynamoDB + Lambda + HTTP API)
+Description: Fog Mode - Serverless Backend (DynamoDB + Lambda + HTTP API + EventBridge + SNS)
 
 Globals:
   Function:
@@ -80,7 +80,40 @@ Resources:
             Path: /journeys/{id}
             Method: DELETE
 
+  # SNS Topic for closed-tab SMS / email / push alerts
+  FogModeAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: fog-mode-connection-alerts
+
+  # EventBridge-scheduled Lambda to check active journeys and publish alerts
+  AlertMonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: alertMonitor.handler
+      Timeout: 30
+      Environment:
+        Variables:
+          ALERTS_TOPIC_ARN: !Ref FogModeAlertsTopic
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref JourneysTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt FogModeAlertsTopic.TopicName
+      Events:
+        CheckActiveJourneysSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(2 minutes)
+            Name: fog-mode-alert-check-schedule
+            Description: Periodically scans saved active journeys for High/Critical connection risk and publishes alerts to SNS.
+            Enabled: true
+
 Outputs:
   ApiUrl:
     Description: HTTP API endpoint URL
     Value: !Sub "https://${FogModeApi}.execute-api.${AWS::Region}.amazonaws.com"
+  AlertsTopicArn:
+    Description: SNS Topic ARN for Fog Mode connection alerts
+    Value: !Ref FogModeAlertsTopic
