@@ -11,6 +11,7 @@ Globals:
       Variables:
         JOURNEYS_TABLE: !Ref JourneysTable
         HOLIDAYS_TABLE: !Ref HolidaysTable
+        DYNAMODB_ENDPOINT: ""
 
 Resources:
   FogModeApi:
