@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Fog Mode - Serverless Backend (DynamoDB + Lambda + HTTP API)
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 10
+    MemorySize: 256
+    Environment:
+      Variables:
+        JOURNEYS_TABLE: !Ref JourneysTable
+        HOLIDAYS_TABLE: !Ref HolidaysTable
+
+Resources:
+  FogModeApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+
+  JourneysTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: FogModeJourneys
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: journeyId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: journeyId
+          KeyType: HASH
+
+  HolidaysTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: FogModeHolidays
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: holidayDate
+          AttributeType: S
+      KeySchema:
+        - AttributeName: holidayDate
+          KeyType: HASH
+
+  JourneysFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: journeys.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JourneysTable
+      Events:
+        ListJourneys:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeApi
+            Path: /journeys
+            Method: GET
+        SaveJourney:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeApi
+            Path: /journeys
+            Method: POST
+        DeleteJourney:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeApi
+            Path: /journeys/{id}
+            Method: DELETE
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API endpoint URL
+    Value: !Sub "https://${FogModeApi}.execute-api.${AWS::Region}.amazonaws.com"
