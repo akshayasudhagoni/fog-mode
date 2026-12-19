@@ -97,6 +97,7 @@ Most train trackers stop at a single headline number: *"Train is 25 minutes late
 
 ## Actual Repository Structure
 
+```text
 FogMode/
 |-- .gitignore
 |-- aws/
