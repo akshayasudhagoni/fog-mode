@@ -67,6 +67,7 @@ Most train trackers stop at a single headline number: *"Train is 25 minutes late
 
 ## Architecture Overview
 
+```text
 +-------------------------------------------------------------------------+
 |                    EventBridge Schedule (Closed-Tab)                    |
 +------------------------------------+------------------------------------+
