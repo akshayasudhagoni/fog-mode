@@ -1,3 +1,6 @@
+export const AVAILABILITY_DISCLAIMER =
+  "Schedule/reliability estimate only — live berth & seat availability not confirmed.";
+
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
@@ -28,7 +31,7 @@ function createRng(seed) {
   };
 }
 
-function extractStationDelaySeries(delayData, stationCode) {
+export function extractStationDelaySeries(delayData, stationCode) {
   if (!delayData) return [];
   if (Array.isArray(delayData)) {
     return delayData.map(Number).filter(Number.isFinite);
@@ -36,27 +39,39 @@ function extractStationDelaySeries(delayData, stationCode) {
   if (Array.isArray(delayData.history) && delayData.history.length > 0) {
     const filtered = stationCode
       ? delayData.history.filter(
-          (item) => !item?.station_code || item.station_code === stationCode || item.code === stationCode
+          (item) =>
+            !item?.station_code ||
+            item.station_code === stationCode ||
+            item.code === stationCode
         )
       : delayData.history;
     const source = filtered.length > 0 ? filtered : delayData.history;
     return source
-      .map((item) => item?.station_delay ?? item?.delay ?? item?.delay_min ?? item?.avg_delay)
+      .map(
+        (item) =>
+          item?.station_delay ??
+          item?.delay ??
+          item?.delay_min ??
+          item?.avg_delay
+      )
       .map(Number)
       .filter(Number.isFinite);
   }
   if (Array.isArray(delayData.stationSummary) && delayData.stationSummary.length > 0) {
     const match = stationCode
-      ? delayData.stationSummary.find((s) => s?.station_code === stationCode || s?.code === stationCode)
+      ? delayData.stationSummary.find(
+          (s) => s?.station_code === stationCode || s?.code === stationCode
+        )
       : null;
     const candidate = match || delayData.stationSummary[0];
-    const val = candidate?.avg_delay ?? candidate?.average_delay ?? candidate?.delay_min;
+    const val =
+      candidate?.avg_delay ?? candidate?.average_delay ?? candidate?.delay_min;
     return Number.isFinite(Number(val)) ? [Number(val)] : [];
   }
   return [];
 }
 
-function detectDisruptionStatus(leg = {}, liveStatus = null) {
+export function detectDisruptionStatus(leg = {}, liveStatus = null) {
   const statusText = String(
     liveStatus?.runningStatus || leg?.status || leg?.runningStatus || ""
   ).toLowerCase();
@@ -68,7 +83,7 @@ function detectDisruptionStatus(leg = {}, liveStatus = null) {
   return { isCancelled, isShortTerminated };
 }
 
-function analyzeDelayHistory(history = [], lateThresholdMins = 15, currentDelay = 0) {
+export function analyzeDelayHistory(history = [], lateThresholdMins = 15, currentDelay = 0) {
   const samples = history.map(Number).filter(Number.isFinite);
   const n = samples.length;
   const lateCount = samples.filter((d) => d >= lateThresholdMins).length;
@@ -92,7 +107,8 @@ function analyzeDelayHistory(history = [], lateThresholdMins = 15, currentDelay 
   const series = n ? [...samples.slice(-5), numericCurrent] : [numericCurrent];
   const prev = series.length >= 2 ? series[series.length - 2] : numericCurrent;
   const delta = numericCurrent - prev;
-  const trend = delta <= -5 ? "Recovering" : delta >= 5 ? "Falling behind" : "Holding steady";
+  const trend =
+    delta <= -5 ? "Recovering" : delta >= 5 ? "Falling behind" : "Holding steady";
 
   return {
     sampleCount: n,
@@ -118,7 +134,7 @@ function sampleTransferMinutes(profile = {}, rng = Math.random) {
   return max - Math.sqrt((1 - u) * (max - min) * (max - mode));
 }
 
-function evaluateJourneyReliability(journey, options = {}) {
+export function evaluateJourneyReliability(journey = {}, options = {}) {
   const samples = options.samples || 800;
   const safetyMarginMins = options.safetyMarginMins ?? 2;
   const rng = createRng(options.seed);
@@ -168,10 +184,9 @@ function evaluateJourneyReliability(journey, options = {}) {
         : liveDelay;
       const stalenessSpread = clamp(Number(journey.dataAgeMins || 0) / 25, 0, 1.2) * 5;
 
-      const hasLive = Number.isFinite(Number(leg.currentDelayMins)) && leg.currentDelayMins !== null;
-      const blendedDelay = hasLive
-        ? 0.65 * liveDelay + 0.35 * histSample
-        : histSample;
+      const hasLive =
+        Number.isFinite(Number(leg.currentDelayMins)) && leg.currentDelayMins !== null;
+      const blendedDelay = hasLive ? 0.65 * liveDelay + 0.35 * histSample : histSample;
       const arrDelay = Math.max(
         0,
         blendedDelay + (rng() - 0.4) * stalenessSpread + slip
@@ -218,13 +233,6 @@ function evaluateJourneyReliability(journey, options = {}) {
     connectionProbabilities,
     legAnalyses,
     reasons,
-    availabilityDisclaimer: "Train & seat/berth availability have NOT been confirmed."
+    availabilityDisclaimer: AVAILABILITY_DISCLAIMER
   };
 }
-
-export {
-  analyzeDelayHistory,
-  evaluateJourneyReliability,
-  extractStationDelaySeries,
-  detectDisruptionStatus
-};

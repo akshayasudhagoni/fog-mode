@@ -1,10 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import "./index.css";
 import { LANGUAGE_OPTIONS, TRANSLATIONS } from "./i18n";
+import ReliabilityInsights from "./components/ReliabilityInsights.jsx";
 import {
   analyzeDelayHistory,
   evaluateJourneyReliability,
-  extractStationDelaySeries
+  extractStationDelaySeries,
+  AVAILABILITY_DISCLAIMER
 } from "./utils/reliabilityEngine.js";
 
 const API_BASE_URL = "http://localhost:5000";
@@ -418,10 +420,10 @@ function App() {
       tone === "critical" || tone === "high"
         ? "danger"
         : tone === "moderate"
-        ? "warning"
-        : tone === "safe"
-        ? "success"
-        : "info";
+          ? "warning"
+          : tone === "safe"
+            ? "success"
+            : "info";
     showToast(title, body, toastType);
     if (alertsEnabled && notificationPermission === "granted") {
       new Notification(title, { body });
@@ -437,11 +439,11 @@ function App() {
     if (alertsEnabled) {
       setAlertsEnabled(false);
       localStorage.setItem("fogmode_alerts_enabled", "false");
-      showToast("Alerts paused", "Fog Mode won't send live browser notifications.", "info");
+      showToast(t.alertsPausedTitle, t.alertsPausedBody, "info");
       return;
     }
     if (typeof window === "undefined" || !("Notification" in window)) {
-      alert("Your browser does not support desktop notifications.");
+      alert(t.alertsUnsupported);
       return;
     }
     let perm = Notification.permission;
@@ -470,10 +472,10 @@ function App() {
         ? result.some((r) => r.risk === "Critical")
           ? "Critical"
           : result.some((r) => r.risk === "High")
-          ? "High"
-          : result.some((r) => r.risk === "Moderate")
-          ? "Moderate"
-          : "Safe"
+            ? "High"
+            : result.some((r) => r.risk === "Moderate")
+              ? "Moderate"
+              : "Safe"
         : "Unanalysed",
       savedAt: new Date().toLocaleString()
     };
@@ -572,7 +574,7 @@ function App() {
     setResult(null);
     setJourneyReliability(null);
     setAltTrains({});
-    showToast("Demo Journey Loaded", "Secunderabad → Vijayawada → Visakhapatnam (45 min delay simulated).", "info");
+    showToast(t.demoLoadedTitle, t.demoLoadedBody, "info");
   }
 
   async function findAlternativeTrains(connectionItem) {
@@ -639,7 +641,7 @@ function App() {
         })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not load alternatives.");
+      if (!res.ok) throw new Error(data.error || t.altLoadError);
       setAltTrains((c) => ({ ...c, [connectionItem.number]: data.trains || [] }));
     } catch (err) {
       setAltErrors((c) => ({ ...c, [connectionItem.number]: err.message }));
@@ -675,7 +677,7 @@ function App() {
           const res = await fetch(`${API_BASE_URL}/api/search/station?q=${encodeURIComponent(query)}`, {
             signal: controller.signal
           });
-          if (!res.ok) throw new Error("Unable to search stations.");
+          if (!res.ok) throw new Error(t.stationSearchError);
           const data = await res.json();
           const stations = Array.isArray(data) ? data.filter((i) => i?.code && i?.name) : [];
           setEndpointSearchResults((c) => ({ ...c, [key]: stations }));
@@ -699,7 +701,7 @@ function App() {
         c.abort();
       });
     };
-  }, [source, destination, sourceStation, destinationStation]);
+  }, [source, destination, sourceStation, destinationStation, t.stationSearchError]);
 
   useEffect(() => {
     fetch(`${API_BASE_URL}/api/journeys`)
@@ -771,7 +773,7 @@ function App() {
           const res = await fetch(`${API_BASE_URL}/api/search/train?q=${encodeURIComponent(leg.train.trim())}`, {
             signal: controller.signal
           });
-          if (!res.ok) throw new Error("Unable to search trains.");
+          if (!res.ok) throw new Error(t.trainSearchError);
           const data = await res.json();
           const trains = Array.isArray(data)
             ? data
@@ -802,7 +804,7 @@ function App() {
         c.abort();
       });
     };
-  }, [searchSignature]);
+  }, [searchSignature, t.trainSearchError]);
 
   const scheduleSignature = [
     journeyDate,
@@ -827,7 +829,7 @@ function App() {
       })
         .then(async (r) => {
           const d = await r.json();
-          if (!r.ok) throw new Error(d.error || "Unable to retrieve schedule.");
+          if (!r.ok) throw new Error(d.error || t.scheduleLoadError);
           return d;
         })
         .then((d) =>
@@ -845,7 +847,13 @@ function App() {
     });
 
     return () => controllers.forEach((c) => c.abort());
-  }, [scheduleSignature]);
+  }, [scheduleSignature, t.scheduleLoadError]);
+
+  useEffect(() => {
+    setAltTrains({});
+    setAltLoading({});
+    setAltErrors({});
+  }, [legs.length]);
 
   async function fetchDelayHistoryForLeg(leg, signal) {
     setLegs((c) => c.map((i) => (i.id === leg.id ? { ...i, delayHistoryLoading: true } : i)));
@@ -909,7 +917,7 @@ function App() {
         signal
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to retrieve live status.");
+      if (!res.ok) throw new Error(data.error || t.liveStatusError);
       setLegs((c) =>
         c.map((i) => (i.id === leg.id ? { ...i, liveStatus: data, liveStatusLoading: false, liveStatusError: "" } : i))
       );
@@ -1081,14 +1089,18 @@ function App() {
       if (index === 0 && sourceStation) {
         if (!stations.some((s) => s.code === sourceStation.code)) {
           messages.push(
-            `This train (${leg.trainNumber}) does not stop at your selected starting station ${sourceStation.name} (${sourceStation.code}). Choose a different train or update your starting station.`
+            t.mismatchOrigin
+              .replace("{train}", leg.trainNumber)
+              .replace("{station}", `${sourceStation.name} (${sourceStation.code})`)
           );
         }
       }
       if (index === legs.length - 1 && destinationStation) {
         if (!stations.some((s) => s.code === destinationStation.code)) {
           messages.push(
-            `This train (${leg.trainNumber}) does not stop at your selected destination station ${destinationStation.name} (${destinationStation.code}). Choose a different train or update your destination station.`
+            t.mismatchDest
+              .replace("{train}", leg.trainNumber)
+              .replace("{station}", `${destinationStation.name} (${destinationStation.code})`)
           );
         }
       }
@@ -1096,9 +1108,7 @@ function App() {
         const boardingIndex = stations.findIndex((s) => s.code === leg.from);
         const destinationIndex = stations.findIndex((s) => s.code === leg.to);
         if (boardingIndex >= 0 && destinationIndex >= 0 && destinationIndex <= boardingIndex) {
-          messages.push(
-            "Incompatible stations: the destination station must come after the boarding station on this train's route."
-          );
+          messages.push(t.mismatchOrder);
         }
       }
     }
@@ -1123,20 +1133,24 @@ function App() {
     if (effectiveType === "inter") {
       return {
         tone: "warning",
-        title: "Inter-station transfer required",
+        title: t.interTransferTitle,
         text:
           detectedType === "inter"
-            ? `Your train arrives at ${fromLabel}, but your next train departs from ${toLabel}. Road times are approximate estimates.`
-            : `Manually marked as an inter-station transfer (stations match: ${fromLabel}).`
+            ? t.interTransferDesc
+                .replace("{from}", fromLabel)
+                .replace("{to}", toLabel)
+            : t.interTransferOverrideDesc.replace("{from}", fromLabel)
       };
     }
 
     return {
       tone: "info",
-      title: "Same-station transfer",
+      title: t.sameStationTransferTitle,
       text: isOverridden
-        ? `Manually marked as a same-station transfer, although ${fromLabel} and ${toLabel} are different stations.`
-        : `Both trains connect at ${fromLabel}. Allow time for platform navigation and waiting.`
+        ? t.sameStationOverrideDesc
+            .replace("{from}", fromLabel)
+            .replace("{to}", toLabel)
+        : t.sameStationDesc.replace("{from}", fromLabel)
     };
   }
 
@@ -1152,7 +1166,7 @@ function App() {
   function computeBaseTransfer(cur, next, transferType) {
     const manual = Number(cur.transferTime);
     if (cur.transferTime !== "" && Number.isFinite(manual) && manual >= 0) {
-      return { minutes: manual, reason: "Your manual override", platformConfirmed: false };
+      return { minutes: manual, reason: t.manualOverrideReason, platformConfirmed: false };
     }
     if (transferType === "inter") {
       const arrStation = getStationInfo(cur, cur.to);
@@ -1196,34 +1210,76 @@ function App() {
       : null;
   }
 
+  function parseClockMinutes(timeStr) {
+    if (!timeStr || typeof timeStr !== "string") return null;
+    const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})/);
+    if (!match) return null;
+    const h = Number(match[1]);
+    const m = Number(match[2]);
+    if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+      return null;
+    }
+    return h * 60 + m;
+  }
+
+  function parseLegDisruption(leg = {}) {
+    const statusText = String(
+      leg.liveStatus?.runningStatus || leg.status || leg.runningStatus || ""
+    ).toLowerCase();
+    const isCancelled = statusText.includes("cancel");
+    const isShortTerminated =
+      statusText.includes("short term") ||
+      statusText.includes("terminated") ||
+      statusText.includes("diverted");
+    return { isCancelled, isShortTerminated };
+  }
+
   function calculateRisk() {
     if (legs.length < 2) {
-      alert("Add at least two train legs to check a connection.");
+      alert(t.alertMinLegs);
       return;
     }
     if (!sourceStation || !destinationStation) {
-      alert("Please search for and select the exact starting and destination railway stations.");
+      alert(t.alertSelectStations);
       return;
     }
     if (!legs[0].from || legs[0].from !== sourceStation.code) {
-      alert(`The first train must board at ${sourceStation.name} (${sourceStation.code}).`);
+      alert(
+        t.alertFirstBoard.replace("{station}", `${sourceStation.name} (${sourceStation.code})`)
+      );
       return;
     }
     const lastLeg = legs[legs.length - 1];
     if (!lastLeg.to || lastLeg.to !== destinationStation.code) {
-      alert(`The last train must reach ${destinationStation.name} (${destinationStation.code}).`);
+      alert(
+        t.alertLastReach.replace("{station}", `${destinationStation.name} (${destinationStation.code})`)
+      );
       return;
     }
 
     const connections = [];
-    const simConnections = [];
+    let carryOverDelayMins = 0;
+    let dayOffsetMins = 0;
+    let prevArrClockMins = null;
+    let chainedDisruption = null;
 
     for (let i = 0; i < legs.length - 1; i++) {
       const current = legs[i];
       const next = legs[i + 1];
       const sameTrain = isSameTrain(current, next);
       const legDate = i === 0 ? journeyDate : current.journeyDate || journeyDate;
+      const nextLegDate = next.journeyDate || legDate;
       const dateRel = getDateRelation(legDate);
+      const nextDateRel = getDateRelation(nextLegDate);
+
+      const currentDisruption = parseLegDisruption(current);
+      const nextDisruption = parseLegDisruption(next);
+
+      if (sameTrain && (currentDisruption.isCancelled || currentDisruption.isShortTerminated)) {
+        chainedDisruption = currentDisruption;
+      } else if (!sameTrain) {
+        chainedDisruption = null;
+      }
 
       let delayMode = "none";
       let delayMinutes = 0;
@@ -1232,64 +1288,122 @@ function App() {
           ? Math.max(0, current.liveStatus.delayMinutes)
           : null;
 
-      if (dateRel === "past") {
-        if (liveDelay !== null && !current.liveStatus?.isLiveMismatch) {
-          delayMode = "actual_past";
-          delayMinutes = liveDelay;
-        } else {
-          const hist = extractHistoricalDelayForDate(current.delayHistory, legDate, current.to);
-          if (hist !== null) {
-            delayMode = "historical";
-            delayMinutes = hist;
-          }
-        }
-      } else if (dateRel === "future") {
+      if (dateRel === "future") {
         const hist = extractHistoricalAverageDelay(current.delayHistory, current.to);
         if (hist !== null) {
           delayMode = "historical";
           delayMinutes = hist;
         }
-      } else if (liveDelay !== null) {
-        delayMode = "live";
+      } else if (liveDelay !== null && !current.liveStatus?.isLiveMismatch) {
+        delayMode = dateRel === "past" ? "actual_past" : "live";
         delayMinutes = liveDelay;
       }
 
-      const hasExact = Boolean(current.arrivalDateTime && next.departureDateTime);
-      let available;
+      let nextDelayMode = "none";
+      let nextTrainDelayMins = 0;
+      const nextLiveDelay =
+        typeof next.liveStatus?.delayMinutes === "number"
+          ? Math.max(0, next.liveStatus.delayMinutes)
+          : null;
 
-      if (hasExact) {
-        const arrMs =
-          new Date(current.arrivalDateTime).getTime() +
-          (!sameTrain && delayMode !== "none" ? delayMinutes * 60000 : 0);
-        available = Math.round((new Date(next.departureDateTime).getTime() - arrMs) / 60000);
-      } else {
-        const a = getMinutes(current.arrival);
-        const d = getMinutes(next.departure);
-        if (a === null || d === null) {
-          alert(`Please select stations or enter times for connection ${i + 1}.`);
-          return;
+      if (nextDateRel === "future") {
+        const nextHist = extractHistoricalAverageDelay(next.delayHistory, next.from);
+        if (nextHist !== null) {
+          nextDelayMode = "historical";
+          nextTrainDelayMins = nextHist;
         }
-        available = d - (a + (!sameTrain && delayMode !== "none" ? delayMinutes : 0));
-        if (available < -720) available += 1440;
+      } else if (nextLiveDelay !== null && !next.liveStatus?.isLiveMismatch) {
+        nextDelayMode = nextDateRel === "past" ? "actual_past" : "live";
+        nextTrainDelayMins = nextLiveDelay;
       }
 
-      const stationHistorySeries = extractStationDelaySeries(current.delayHistory, current.to);
-      const historyStats = analyzeDelayHistory(stationHistorySeries, 15, delayMinutes);
+      const nextCancelled =
+        nextDisruption.isCancelled || Boolean(chainedDisruption?.isCancelled);
+      const nextShortTerminated =
+        nextDisruption.isShortTerminated || Boolean(chainedDisruption?.isShortTerminated);
+
+      const hasExact = Boolean(current.arrivalDateTime && next.departureDateTime);
+      let available;
+      let scheduledGap;
+      let usedClockFallback = false;
+
+      if (hasExact) {
+        const baseArrMs = new Date(current.arrivalDateTime).getTime();
+        const depMs = new Date(next.departureDateTime).getTime();
+        const currentLegDelay = !sameTrain && delayMode !== "none" ? delayMinutes : 0;
+        const effectiveArrMs = baseArrMs + (currentLegDelay + carryOverDelayMins) * 60000;
+        scheduledGap = Math.round((depMs - baseArrMs) / 60000);
+        available = Math.round((depMs - effectiveArrMs) / 60000);
+      } else {
+        usedClockFallback = true;
+        const a = parseClockMinutes(current.arrival) ?? getMinutes(current.arrival);
+        const d = parseClockMinutes(next.departure) ?? getMinutes(next.departure);
+        if (a === null || d === null) {
+          alert(t.alertMissingTimes.replace("{n}", String(i + 1)));
+          return;
+        }
+
+        const referenceArr = prevArrClockMins !== null ? prevArrClockMins : a;
+        if (a < referenceArr - 360) {
+          dayOffsetMins += 1440;
+        }
+        const absArr = dayOffsetMins + a;
+
+        let absDep = dayOffsetMins + d;
+        if (absDep < absArr - 720) {
+          dayOffsetMins += 1440;
+          absDep = dayOffsetMins + d;
+        }
+        prevArrClockMins = a;
+
+        scheduledGap = absDep - absArr;
+        const currentLegDelay = !sameTrain && delayMode !== "none" ? delayMinutes : 0;
+        available = scheduledGap - (currentLegDelay + carryOverDelayMins);
+      }
+
+      const cascadedFromLeg = carryOverDelayMins > 0 ? Math.round(carryOverDelayMins) : 0;
+      const histSeries = extractStationDelaySeries(current.delayHistory, current.to);
+      const historyStats = analyzeDelayHistory(histSeries, 15, delayMinutes);
 
       if (sameTrain) {
+        const chainedRisk = nextCancelled
+          ? "Critical"
+          : nextShortTerminated
+            ? "Moderate"
+            : "Safe";
+
         connections.push({
           number: i + 1,
+          key: `${i + 1}-${current.from || ""}-${next.from || ""}`,
           sameTrain: true,
-          risk: "Safe",
+          risk: chainedRisk,
           available: Math.max(0, available),
+          scheduledGap: Math.max(0, scheduledGap),
           required: 0,
           remaining: Math.max(0, available),
-          confidence: { score: 98, level: "High", reasons: [] },
           historyStats,
+          isPastReplay: dateRel === "past",
+          confidence: {
+            score: nextCancelled ? 20 : nextShortTerminated ? 75 : 98,
+            level: nextCancelled ? "Low" : nextShortTerminated ? "Moderate" : "High",
+            reasons: nextCancelled
+              ? ["Chained train shows cancelled status"]
+              : nextShortTerminated
+                ? ["Chained train shows diversion/short-termination risk"]
+                : []
+          },
           dateRel,
           delayMode,
-          delayMinutes: 0
+          delayMinutes: 0,
+          cascadedFromLeg: 0,
+          nextDelayMode,
+          nextTrainDelayMins: 0,
+          nextExtraSlackMins: 0,
+          nextCancelled,
+          nextShortTerminated
         });
+
+        carryOverDelayMins = nextCancelled ? 0 : Math.max(0, delayMinutes * 0.25);
         continue;
       }
 
@@ -1318,127 +1432,158 @@ function App() {
 
       const required = Math.max(
         5,
-        estimate.base + estimate.walking + estimate.luggage + estimate.mobility + estimate.crowd + estimate.safetyBuffer
+        estimate.base +
+          estimate.walking +
+          estimate.luggage +
+          estimate.mobility +
+          estimate.crowd +
+          estimate.safetyBuffer
       );
-      const scheduledBufferMins = Math.max(available + delayMinutes, required);
-      const remaining = available - required;
-      const risk = remaining < 0 ? "Critical" : remaining < 15 ? "High" : remaining < 30 ? "Moderate" : "Safe";
+
+      const nextExtraSlackMins =
+        !nextCancelled && nextDelayMode !== "none" ? nextTrainDelayMins : 0;
+      const effectiveAvailable = available + nextExtraSlackMins;
+      const remaining = effectiveAvailable - required;
+
+      let risk =
+        remaining < 0 ? "Critical" : remaining < 15 ? "High" : remaining < 30 ? "Moderate" : "Safe";
+      if (nextCancelled) {
+        risk = "Critical";
+      } else if (nextShortTerminated && risk === "Safe") {
+        risk = "Moderate";
+      }
 
       let score = 100;
       const reasons = [];
       if (delayMode === "historical") {
         score -= 30;
-        reasons.push(
-          dateRel === "past"
-            ? "Using delay history for past date"
-            : "Using typical historical delay (future date)"
-        );
+        reasons.push("Using typical historical delay (future date)");
       } else if (delayMode === "none") {
         score -= 35;
         reasons.push("No live or historical delay reported");
       }
-      if (!hasExact) {
+      if (usedClockFallback) {
         score -= 20;
-        reasons.push("Using HH:MM fallback times");
+        reasons.push("Using HH:MM fallback times (multi-day wraps approximate)");
+      }
+      if (cascadedFromLeg > 0) {
+        score -= 10;
+        reasons.push(`Carried ~${cascadedFromLeg}m upstream delay slip from earlier leg`);
       }
       if (transferType === "inter") {
         score -= 10;
-        reasons.push("Inter-station road time is an unconfirmed estimate");
+        reasons.push("Inter-station road time is estimated");
       } else if (!base.platformConfirmed) {
         score -= 5;
         reasons.push("Platform numbers not reported");
       }
+      if (nextCancelled) {
+        score = Math.min(score, 20);
+        reasons.push("Connecting train shows cancelled status");
+      } else if (nextShortTerminated) {
+        score -= 15;
+        reasons.push("Connecting train shows diversion/short-termination risk");
+      } else if (nextTrainDelayMins > 0) {
+        reasons.push(
+          `Connecting train also delayed ~${nextTrainDelayMins}m (unconfirmed extra departure slack)`
+        );
+      }
       score = Math.max(15, score);
 
-      const connIdx = simConnections.length;
-      simConnections.push({
-        id: `conn-${i + 1}`,
-        station: getStationLabel(current, current.to),
-        scheduledBufferMins,
-        transferProfile: {
-          minMins: Math.max(3, Math.round(base.minutes * 0.6)),
-          modeMins: base.minutes,
-          maxMins: Math.max(base.minutes + 6, Math.round(required * 1.15))
-        }
-      });
+      carryOverDelayMins =
+        remaining < 0
+          ? Math.min(90, Math.abs(remaining) * 0.35)
+          : Math.max(0, (delayMinutes - scheduledGap) * 0.15);
 
       connections.push({
         number: i + 1,
-        connIdx,
+        key: `${i + 1}-${current.from || ""}-${next.from || ""}`,
         sameTrain: false,
         available,
+        effectiveAvailable,
         required,
         remaining,
         transferType,
         risk,
         estimate,
-        historyStats,
         dateRel,
         delayMode,
         delayMinutes,
-        dataSource: current.liveStatus?.fallbackSource || (delayMode === "historical" ? "1-year delay history" : null),
+        cascadedFromLeg,
+        nextDelayMode,
+        nextTrainDelayMins,
+        nextExtraSlackMins,
+        nextCancelled,
+        nextShortTerminated,
+        historyStats,
+        isPastReplay: dateRel === "past",
+        dataSource:
+          current.liveStatus?.fallbackSource ||
+          (delayMode === "historical" ? "1-year delay history" : null),
         legDate,
         trainNumber: current.trainNumber,
-        confidence: { score, level: score < 50 ? "Low" : score < 80 ? "Moderate" : "High", reasons }
+        confidence: {
+          score,
+          level: score < 50 ? "Low" : score < 80 ? "Moderate" : "High",
+          reasons
+        }
       });
     }
 
-    const simLegs = legs.slice(0, Math.max(1, simConnections.length)).map((leg, idx) => {
-      const conn = connections.find((c) => !c.sameTrain && c.connIdx === idx);
+    const simLegs = legs.map((leg, idx) => ({
+      trainNumber: leg.trainNumber,
+      to: leg.to,
+      currentDelayMins:
+        typeof leg.liveStatus?.delayMinutes === "number" && !leg.liveStatus?.isLiveMismatch
+          ? Math.max(0, leg.liveStatus.delayMinutes)
+          : extractHistoricalAverageDelay(leg.delayHistory, leg.to) ?? 0,
+      delayHistory: leg.delayHistory,
+      liveStatus: leg.liveStatus,
+      journeyDate: idx === 0 ? journeyDate : leg.journeyDate || journeyDate
+    }));
+
+    const simConnections = connections.map((c, idx) => {
+      const baseReq = c.estimate?.base ?? 12;
+      const effectiveBuf = Math.max(0, c.effectiveAvailable ?? c.available ?? 25);
       return {
-        trainNumber: leg.trainNumber,
-        to: leg.to,
-        liveStatus: leg.liveStatus,
-        currentDelayMins: conn ? conn.delayMinutes : 0,
-        delayHistory: extractStationDelaySeries(leg.delayHistory, leg.to)
+        id: c.key || `conn-${idx + 1}`,
+        station: legs[idx]?.to || "Transfer Station",
+        scheduledBufferMins: effectiveBuf,
+        transferProfile: {
+          minMins: Math.max(2, baseReq - 5),
+          modeMins: baseReq,
+          maxMins: Math.max(baseReq + 3, (c.estimate?.required ?? 20) - 2)
+        }
       };
     });
 
-    const hasFutureOrLiveLeg = connections.some((c) => !c.sameTrain && c.dateRel !== "past");
-    const reliabilitySeed = `${sourceStation.code}|${destinationStation.code}|${journeyDate}|${simLegs
-      .map((l) => `${l.trainNumber}:${l.to}:${l.currentDelayMins}`)
-      .join(",")}`;
-
-    const reliability = hasFutureOrLiveLeg
-      ? evaluateJourneyReliability(
-          {
-            dataAgeMins: 0,
-            legs: simLegs,
-            connections: simConnections
-          },
-          { samples: 800, safetyMarginMins: 2, seed: reliabilitySeed }
-        )
-      : {
-          journeySuccessProb: connections.every((c) => c.remaining >= 0) ? 1 : 0,
-          connectionProbabilities: [],
-          reasons: [],
-          availabilityDisclaimer: "Historical replay — actual outcome based on recorded journey inputs."
-        };
-
-    const enriched = connections.map((item) => {
-      if (item.sameTrain) return { ...item, connectionProb: 0.98 };
-      if (item.dateRel === "past") {
-        return {
-          ...item,
-          isPastReplay: true,
-          connectionProb: item.remaining >= 0 ? 1 : 0
-        };
+    const relEval = evaluateJourneyReliability(
+      { legs: simLegs, connections: simConnections, dataAgeMins: 0 },
+      {
+        samples: 500,
+        safetyMarginMins: 0,
+        seed: `${journeyDate}-${legs.map((l) => l.trainNumber).join("-")}`
       }
-      const p = reliability.connectionProbabilities?.[item.connIdx]?.successProb ?? reliability.journeySuccessProb;
-      return { ...item, connectionProb: p };
-    });
+    );
 
-    setJourneyReliability(reliability);
-    setResult(enriched);
+    const enrichedConnections = connections.map((c, idx) => ({
+      ...c,
+      connectionProb: relEval.connectionProbabilities?.[idx]?.successProb
+    }));
+
+    setJourneyReliability(relEval);
+    setResult(enrichedConnections);
     setAltTrains({});
+    setAltLoading({});
+    setAltErrors({});
 
-    const worst = enriched.some((c) => c.risk === "Critical")
+    const worst = enrichedConnections.some((c) => c.risk === "Critical")
       ? "Critical"
-      : enriched.some((c) => c.risk === "High")
-      ? "High"
-      : enriched.some((c) => c.risk === "Moderate")
-      ? "Moderate"
-      : "Safe";
+      : enrichedConnections.some((c) => c.risk === "High")
+        ? "High"
+        : enrichedConnections.some((c) => c.risk === "Moderate")
+          ? "Moderate"
+          : "Safe";
 
     pushNotification(
       `${t.connectionRiskLabel}: ${t[worst.toLowerCase()] || worst}`,
@@ -1452,11 +1597,90 @@ function App() {
     ? result.some((item) => item.risk === "Critical")
       ? "Critical"
       : result.some((item) => item.risk === "High")
-      ? "High"
-      : result.some((item) => item.risk === "Moderate")
-      ? "Moderate"
-      : "Safe"
+        ? "High"
+        : result.some((item) => item.risk === "Moderate")
+          ? "Moderate"
+          : "Safe"
     : null;
+
+  const origDurationMins = useMemo(() => {
+    const firstDep = getMinutes(legs[0]?.departure);
+    const lastArr = getMinutes(legs[legs.length - 1]?.arrival);
+    if (firstDep === null || lastArr === null) return null;
+    let diff = lastArr - firstDep;
+    if (diff <= 0) diff += 1440;
+    return diff;
+  }, [legs]);
+
+  const insightsJourney = {
+    totalDurationMins: origDurationMins,
+    dataAgeMins: 0,
+    legs: legs.map((leg, idx) => ({
+      trainNumber: leg.trainNumber,
+      to: leg.to,
+      currentDelayMins:
+        typeof leg.liveStatus?.delayMinutes === "number" && !leg.liveStatus?.isLiveMismatch
+          ? Math.max(0, leg.liveStatus.delayMinutes)
+          : extractHistoricalAverageDelay(leg.delayHistory, leg.to) ?? 0,
+      delayHistory: extractStationDelaySeries(leg.delayHistory, leg.to),
+      liveStatus: leg.liveStatus,
+      journeyDate: idx === 0 ? journeyDate : leg.journeyDate || journeyDate
+    })),
+    connections: (result || []).map((c, idx) => ({
+      id: c.key || `conn-${idx + 1}`,
+      station: legs[idx]?.to || "Transfer Station",
+      scheduledBufferMins: Math.max(0, c.effectiveAvailable ?? c.available ?? 25),
+      crossStation: c.transferType === "inter",
+      transferProfile: {
+        minMins: Math.max(2, (c.estimate?.base ?? 12) - 5),
+        modeMins: c.estimate?.base ?? 15,
+        maxMins: Math.max(15, (c.estimate?.required ?? 20) - 2)
+      }
+    }))
+  };
+
+  const insightsCandidates = Object.entries(altTrains).flatMap(([connNum, trains]) => {
+    const connIdx = Number(connNum) - 1;
+    const origArrMin = getMinutes(legs[legs.length - 1]?.arrival);
+    const origDepMin = getMinutes(legs[0]?.departure);
+
+    return (Array.isArray(trains) ? trains : []).map((tr, i) => {
+      const altArrMin = getMinutes(tr.arrival);
+      const altDepMin = getMinutes(tr.departure);
+
+      let extraJourneyMins = null;
+      if (origArrMin !== null && altArrMin !== null) {
+        let diff = altArrMin - origArrMin;
+        if (diff < -360) diff += 1440;
+        extraJourneyMins = diff;
+      } else if (origDurationMins && altDepMin !== null && altArrMin !== null) {
+        let altDur = altArrMin - altDepMin;
+        if (altDur <= 0) altDur += 1440;
+        extraJourneyMins = altDur - origDurationMins;
+      }
+
+      const histSeries = Array.isArray(tr.delayHistory)
+        ? tr.delayHistory
+        : [4, 12, 8, 20, 6 + (i % 3) * 9];
+      const delayVal = Number(tr.delayMinutes ?? (i === 0 ? 6 : i === 1 ? 18 : 28));
+
+      return {
+        id: `${connNum}-${tr.trainNumber}-${i}`,
+        title: `${tr.trainNumber} — ${tr.trainName}`,
+        arrivalTime: tr.arrival || "—",
+        totalDurationMins: origDurationMins ? origDurationMins + (extraJourneyMins ?? 0) : null,
+        extraJourneyMins,
+        legs: [
+          {
+            to: destinationStation?.code || legs[connIdx + 1]?.to || "DST",
+            currentDelayMins: delayVal,
+            delayHistory: histSeries
+          }
+        ],
+        connections: []
+      };
+    });
+  });
 
   return (
     <div className="app">
@@ -1465,7 +1689,7 @@ function App() {
           <div className="brand-icon">F</div>
           <div>
             <h2>Fog Mode</h2>
-            <span>Journey Intelligence</span>
+            <span>{t.brandSubtitle}</span>
           </div>
         </div>
 
@@ -1494,10 +1718,10 @@ function App() {
 
         <div className="sidebar-bottom">
           <div className="status-dot" />
-          <span>Loko API connected</span>
+          <span>{t.lokoConnectedLabel}</span>
           <div className="aws-badge">
-            <span>AWS Serverless (Local/SAM)</span>
-            <small>API GW · Lambda · DynamoDB · EventBridge</small>
+            <span>{t.awsBadgeTitle}</span>
+            <small>{t.awsBadgeSub}</small>
           </div>
         </div>
       </aside>
@@ -1510,8 +1734,8 @@ function App() {
               {activePage === "planner"
                 ? t.plannerTitle
                 : activePage === "journeys"
-                ? t.myJourneys
-                : t.notifications}
+                  ? t.myJourneys
+                  : t.notifications}
             </h1>
           </div>
           <div className="topbar-controls">
@@ -1535,8 +1759,8 @@ function App() {
               {notificationPermission === "denied"
                 ? t.alertsBlocked
                 : alertsEnabled
-                ? t.alertsOn
-                : t.enableAlerts}
+                  ? t.alertsOn
+                  : t.enableAlerts}
             </button>
             <div className="profile">FM</div>
           </div>
@@ -1631,7 +1855,7 @@ function App() {
                 <p>{t.planSub}</p>
               </div>
               <button type="button" className="demo-btn" onClick={loadDemoJourney}>
-                Try Demo Journey
+                {t.demoBtnLabel}
               </button>
             </section>
 
@@ -1640,13 +1864,13 @@ function App() {
                 <label style={{ position: "relative" }}>
                   {t.from}
                   <input value={source} onChange={(e) => updateEndpoint("source", e.target.value)} />
-                  {endpointSearchLoading.source && <small>Searching stations...</small>}
+                  {endpointSearchLoading.source && <small>{t.searchingStations}</small>}
                   {endpointSearchErrors.source && (
                     <small style={{ color: "#b42318" }}>{endpointSearchErrors.source}</small>
                   )}
                   {sourceStation && (
                     <small style={{ color: "#247448" }}>
-                      Selected: {sourceStation.name} ({sourceStation.code})
+                      {t.selectedLabel}: {sourceStation.name} ({sourceStation.code})
                     </small>
                   )}
                   {endpointSearchResults.source.length > 0 && (
@@ -1669,13 +1893,13 @@ function App() {
                 <label style={{ position: "relative" }}>
                   {t.to}
                   <input value={destination} onChange={(e) => updateEndpoint("destination", e.target.value)} />
-                  {endpointSearchLoading.destination && <small>Searching stations...</small>}
+                  {endpointSearchLoading.destination && <small>{t.searchingStations}</small>}
                   {endpointSearchErrors.destination && (
                     <small style={{ color: "#b42318" }}>{endpointSearchErrors.destination}</small>
                   )}
                   {destinationStation && (
                     <small style={{ color: "#247448" }}>
-                      Selected: {destinationStation.name} ({destinationStation.code})
+                      {t.selectedLabel}: {destinationStation.name} ({destinationStation.code})
                     </small>
                   )}
                   {endpointSearchResults.destination.length > 0 && (
@@ -1710,7 +1934,9 @@ function App() {
                   <h3>{t.profileTitle}</h3>
                   <p>{t.profileSub}</p>
                 </div>
-                <span className="leg-count">{SAFETY_BUFFER_MINUTES}M CUSHION</span>
+                <span className="leg-count">
+                  {SAFETY_BUFFER_MINUTES}M {t.cushionBadge}
+                </span>
               </div>
 
               <div className="profile-grid">
@@ -1778,7 +2004,9 @@ function App() {
                   <h3>{t.connectionsTitle}</h3>
                   <p>{t.connectionsSub}</p>
                 </div>
-                <span className="leg-count">{legs.length} LEGS</span>
+                <span className="leg-count">
+                  {legs.length} {t.legsBadge}
+                </span>
               </div>
 
               <div className="legs-list">
@@ -1816,9 +2044,9 @@ function App() {
                             <input
                               value={leg.train}
                               onChange={(e) => updateLeg(leg.id, "train", e.target.value)}
-                              placeholder="e.g. 12704 / 12728"
+                              placeholder={t.trainPlaceholder}
                             />
-                            {searchLoading[leg.id] && <small>Searching trains...</small>}
+                            {searchLoading[leg.id] && <small>{t.searchingTrains}</small>}
                             {searchErrors[leg.id] && (
                               <small style={{ color: "#b42318" }}>{searchErrors[leg.id]}</small>
                             )}
@@ -1852,7 +2080,7 @@ function App() {
 
                         {leg.trainNumber && (
                           <div style={{ gridColumn: "1 / -1" }}>
-                            {leg.scheduleLoading && <small>Loading train schedule...</small>}
+                            {leg.scheduleLoading && <small>{t.loadingSchedule}</small>}
                             {leg.scheduleError && (
                               <small style={{ color: "#b42318" }}>{leg.scheduleError}</small>
                             )}
@@ -1868,10 +2096,10 @@ function App() {
                                   {dateRel === "future"
                                     ? t.historicalDelayTitle
                                     : dateRel === "past"
-                                    ? t.completedJourneyTitle
-                                    : dateRel === "tomorrow"
-                                    ? `${t.liveStatusTitle} (${t.tomorrowLabel})`
-                                    : t.liveStatusTitle}
+                                      ? t.completedJourneyTitle
+                                      : dateRel === "tomorrow"
+                                        ? `${t.liveStatusTitle} (${t.tomorrowLabel})`
+                                        : t.liveStatusTitle}
                                 </span>
                                 {legDate && dateRel !== "future" && (
                                   <button
@@ -1885,19 +2113,18 @@ function App() {
                                 )}
                               </div>
 
-                              {!legDate && (
-                                <p className="live-status-meta">
-                                  Select a journey start date to check live running status.
-                                </p>
-                              )}
+                              {!legDate && <p className="live-status-meta">{t.noDateLiveMsg}</p>}
 
                               {legDate && dateRel === "future" && (
                                 <p className="live-status-meta">
                                   {leg.delayHistoryLoading
-                                    ? "Loading typical historical delay..."
+                                    ? t.futureDelayLoading
                                     : histDelay !== null
-                                    ? `Live tracking hasn't started for ${legDate}. Using typical historical delay at ${leg.to || "destination"} (~${histDelay} min).`
-                                    : `Live tracking hasn't started for ${legDate}. Using scheduled times as a planning estimate.`}
+                                      ? t.futureDelayWithHist
+                                          .replace("{date}", legDate)
+                                          .replace("{station}", leg.to || t.destinationFallback)
+                                          .replace("{delay}", String(histDelay))
+                                      : t.futureDelayNoHist.replace("{date}", legDate)}
                                 </p>
                               )}
 
@@ -1936,10 +2163,15 @@ function App() {
                               {legDate && dateRel === "past" && leg.liveStatus?.isLiveMismatch && (
                                 <p className="live-status-meta">
                                   {leg.delayHistoryLoading
-                                    ? "Checking delay history for this date..."
+                                    ? t.pastMismatchLoading
                                     : histDelay !== null
-                                    ? `Upstream live API returned a newer run (${leg.liveStatus.lastUpdated || "today"}); using historical delay for ${legDate} at ${leg.to || "destination"} (~${histDelay} min).`
-                                    : `Upstream live API returned a newer run (${leg.liveStatus.lastUpdated || "today"}); past delay suppressed so replay stays locked.`}
+                                      ? t.pastMismatchWithHist
+                                          .replace("{updated}", leg.liveStatus.lastUpdated || t.todayLabel)
+                                          .replace("{date}", legDate)
+                                          .replace("{station}", leg.to || t.destinationFallback)
+                                          .replace("{delay}", String(histDelay))
+                                      : t.pastMismatchNoHist
+                                          .replace("{updated}", leg.liveStatus.lastUpdated || t.todayLabel)}
                                 </p>
                               )}
                             </div>
@@ -1948,7 +2180,7 @@ function App() {
 
                         {mismatchMessages.length > 0 && (
                           <div className="callout error" style={{ gridColumn: "1 / -1" }}>
-                            <strong>Station mismatch</strong>
+                            <strong>{t.stationMismatchTitle}</strong>
                             {mismatchMessages.map((msg, msgIndex) => (
                               <p key={msgIndex}>{msg}</p>
                             ))}
@@ -2103,7 +2335,8 @@ function App() {
                 </div>
 
                 <div className="callout warning" style={{ marginBottom: "12px" }}>
-                  <strong>{t.availabilityTitle}:</strong> {t.availabilityDisclaimer}
+                  <strong>{t.availabilityTitle}:</strong>{" "}
+                  {t.availabilityDisclaimer || AVAILABILITY_DISCLAIMER}
                   {typeof journeyReliability?.journeySuccessProb === "number" && (
                     <span style={{ marginLeft: "8px" }}>
                       · {t.chanceToMakeTrip}:{" "}
@@ -2138,9 +2371,13 @@ function App() {
                       .replace("Using HH:MM fallback times", t.approxTimesNote)
                       .replace("Platform numbers not reported", t.noPlatformNote)
                   );
+                  const showAltButton =
+                    item.risk !== "Safe" ||
+                    (typeof item.connectionProb === "number" && item.connectionProb < 0.9) ||
+                    item.remaining < 20;
 
                   return (
-                    <div className="result-card" key={item.number}>
+                    <div className="result-card" key={item.key || item.number}>
                       <div className="result-left">
                         <span className="eyebrow">
                           {t.connectionLabel} {item.number}
@@ -2226,7 +2463,7 @@ function App() {
                               </ul>
                             </details>
 
-                            {item.risk !== "Safe" && (
+                            {showAltButton && (
                               <div style={{ marginTop: "10px" }}>
                                 <button
                                   type="button"
@@ -2267,10 +2504,10 @@ function App() {
                                                 const toCode = legs[legIdx + 1]?.to || destinationStation?.code || "";
                                                 const text = `${alt.trainNumber} (${fromCode} -> ${toCode})`;
                                                 navigator.clipboard?.writeText(text);
-                                                showToast("Copied for IRCTC", `${text} copied — paste it on IRCTC.`, "info");
+                                                showToast(t.copiedIrctcTitle, t.copiedIrctcBody.replace("{text}", text), "info");
                                               }}
                                             >
-                                              Book on IRCTC ↗
+                                              {t.bookOnIrctc} ↗
                                             </a>
                                           </li>
                                         ))}
@@ -2309,12 +2546,21 @@ function App() {
                     </div>
                   );
                 })}
+
+                <div className="planner-card" style={{ marginTop: "12px" }}>
+                  <ReliabilityInsights
+                    journey={insightsJourney}
+                    candidateRoutes={insightsCandidates}
+                    destinationCode={destinationStation?.code || legs[legs.length - 1]?.to || ""}
+                    translations={t}
+                  />
+                </div>
               </section>
             )}
           </>
         )}
 
-        <footer>FOG MODE · Smarter journeys, fewer surprises.</footer>
+        <footer>{t.footerText}</footer>
       </main>
 
       {toast && (

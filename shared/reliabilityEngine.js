@@ -1,3 +1,6 @@
+const AVAILABILITY_DISCLAIMER =
+  "Schedule/reliability estimate only — live berth & seat availability not confirmed.";
+
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
@@ -11,6 +14,23 @@ function percentile(sorted, p) {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
 }
 
+function createRng(seed) {
+  if (seed === undefined || seed === null) return Math.random;
+  let h = 2166136261 >>> 0;
+  const str = String(seed);
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let state = h >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function extractStationDelaySeries(delayData, stationCode) {
   if (!delayData) return [];
   if (Array.isArray(delayData)) {
@@ -19,21 +39,33 @@ function extractStationDelaySeries(delayData, stationCode) {
   if (Array.isArray(delayData.history) && delayData.history.length > 0) {
     const filtered = stationCode
       ? delayData.history.filter(
-          (item) => !item?.station_code || item.station_code === stationCode || item.code === stationCode
+          (item) =>
+            !item?.station_code ||
+            item.station_code === stationCode ||
+            item.code === stationCode
         )
       : delayData.history;
     const source = filtered.length > 0 ? filtered : delayData.history;
     return source
-      .map((item) => item?.station_delay ?? item?.delay ?? item?.delay_min ?? item?.avg_delay)
+      .map(
+        (item) =>
+          item?.station_delay ??
+          item?.delay ??
+          item?.delay_min ??
+          item?.avg_delay
+      )
       .map(Number)
       .filter(Number.isFinite);
   }
   if (Array.isArray(delayData.stationSummary) && delayData.stationSummary.length > 0) {
     const match = stationCode
-      ? delayData.stationSummary.find((s) => s?.station_code === stationCode || s?.code === stationCode)
+      ? delayData.stationSummary.find(
+          (s) => s?.station_code === stationCode || s?.code === stationCode
+        )
       : null;
     const candidate = match || delayData.stationSummary[0];
-    const val = candidate?.avg_delay ?? candidate?.average_delay ?? candidate?.delay_min;
+    const val =
+      candidate?.avg_delay ?? candidate?.average_delay ?? candidate?.delay_min;
     return Number.isFinite(Number(val)) ? [Number(val)] : [];
   }
   return [];
@@ -75,7 +107,8 @@ function analyzeDelayHistory(history = [], lateThresholdMins = 15, currentDelay 
   const series = n ? [...samples.slice(-5), numericCurrent] : [numericCurrent];
   const prev = series.length >= 2 ? series[series.length - 2] : numericCurrent;
   const delta = numericCurrent - prev;
-  const trend = delta <= -5 ? "Recovering" : delta >= 5 ? "Falling behind" : "Holding steady";
+  const trend =
+    delta <= -5 ? "Recovering" : delta >= 5 ? "Falling behind" : "Holding steady";
 
   return {
     sampleCount: n,
@@ -91,19 +124,20 @@ function analyzeDelayHistory(history = [], lateThresholdMins = 15, currentDelay 
   };
 }
 
-function sampleTransferMinutes(profile = {}) {
+function sampleTransferMinutes(profile = {}, rng = Math.random) {
   const min = Number(profile.minMins ?? 6);
   const mode = Number(profile.modeMins ?? 12);
   const max = Math.max(mode + 1, Number(profile.maxMins ?? 22));
-  const u = Math.random();
+  const u = rng();
   const c = (mode - min) / Math.max(1, max - min);
   if (u < c) return min + Math.sqrt(u * (max - min) * (mode - min));
   return max - Math.sqrt((1 - u) * (max - min) * (max - mode));
 }
 
-function evaluateJourneyReliability(journey, options = {}) {
+function evaluateJourneyReliability(journey = {}, options = {}) {
   const samples = options.samples || 800;
   const safetyMarginMins = options.safetyMarginMins ?? 2;
+  const rng = createRng(options.seed);
   const legs = Array.isArray(journey.legs) ? journey.legs : [];
   const connections = Array.isArray(journey.connections) ? journey.connections : [];
 
@@ -146,21 +180,19 @@ function evaluateJourneyReliability(journey, options = {}) {
       const histSeries = legAnalyses[c]?.chartSeries || [];
       const liveDelay = Number(leg.currentDelayMins || 0);
       const histSample = histSeries.length
-        ? histSeries[Math.floor(Math.random() * histSeries.length)]
+        ? histSeries[Math.floor(rng() * histSeries.length)]
         : liveDelay;
       const stalenessSpread = clamp(Number(journey.dataAgeMins || 0) / 25, 0, 1.2) * 5;
 
-      // Calibrated station-arrival delay: anchors to live delay when present, blends historical station delays
-      const hasLive = Number.isFinite(Number(leg.currentDelayMins)) && leg.currentDelayMins !== null;
-      const blendedDelay = hasLive
-        ? 0.65 * liveDelay + 0.35 * histSample
-        : histSample;
+      const hasLive =
+        Number.isFinite(Number(leg.currentDelayMins)) && leg.currentDelayMins !== null;
+      const blendedDelay = hasLive ? 0.65 * liveDelay + 0.35 * histSample : histSample;
       const arrDelay = Math.max(
         0,
-        blendedDelay + (Math.random() - 0.4) * stalenessSpread + slip
+        blendedDelay + (rng() - 0.4) * stalenessSpread + slip
       );
 
-      const xferNeeded = sampleTransferMinutes(conn.transferProfile);
+      const xferNeeded = sampleTransferMinutes(conn.transferProfile, rng);
       const buffer = Number(conn.scheduledBufferMins ?? 25);
 
       const made = buffer - arrDelay - xferNeeded >= safetyMarginMins;
@@ -201,11 +233,12 @@ function evaluateJourneyReliability(journey, options = {}) {
     connectionProbabilities,
     legAnalyses,
     reasons,
-    availabilityDisclaimer: "Train & seat/berth availability have NOT been confirmed."
+    availabilityDisclaimer: AVAILABILITY_DISCLAIMER
   };
 }
 
 module.exports = {
+  AVAILABILITY_DISCLAIMER,
   analyzeDelayHistory,
   evaluateJourneyReliability,
   extractStationDelaySeries,

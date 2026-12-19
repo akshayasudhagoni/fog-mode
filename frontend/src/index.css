@@ -935,3 +935,66 @@ footer {
   background: #286e53;
   color: #ffffff;
 }
+
+.inline-disclaimer,
+.table-disclaimer {
+  font-size: 0.8rem;
+  opacity: 0.85;
+  margin-top: 4px;
+}
+
+/* Match screenshot reliability card, slider & replacement table to Fog Mode */
+.reliability-insights-card {
+  font-family: 'DM Sans', sans-serif;
+  color: #17252b;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.reliability-insights-card h3,
+.reliability-insights-card h4 {
+  font-family: 'Manrope', sans-serif;
+  color: #17252b;
+  margin: 0 0 6px;
+}
+
+.reliability-slider {
+  width: 100%;
+  accent-color: #286e53;
+  margin: 8px 0 14px;
+  cursor: pointer;
+}
+
+.replacement-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+
+.replacement-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.replacement-table th {
+  font-family: 'Manrope', sans-serif;
+  font-weight: 700;
+  color: #17252b;
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e2e8e6;
+  white-space: nowrap;
+}
+
+.replacement-table td {
+  padding: 12px;
+  border-bottom: 1px solid #edf1f0;
+  vertical-align: top;
+  color: #263b3c;
+}
+
+.replacement-table td.num,
+.replacement-table th.num {
+  white-space: nowrap;
+}
