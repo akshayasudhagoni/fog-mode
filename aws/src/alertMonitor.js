@@ -2,8 +2,27 @@ const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, ScanCommand, UpdateCommand } = require("@aws-sdk/lib-dynamodb");
 const { SNSClient, PublishCommand } = require("@aws-sdk/client-sns");
 
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const sns = new SNSClient({});
+const region = process.env.AWS_REGION || "us-east-1";
+const sharedEndpoint = process.env.AWS_ENDPOINT_URL || process.env.LOCALSTACK_ENDPOINT;
+const ddbEndpoint = process.env.DYNAMODB_ENDPOINT || sharedEndpoint;
+const snsEndpoint = process.env.SNS_ENDPOINT || sharedEndpoint;
+
+const localCreds = {
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID || "test",
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || "test"
+};
+
+const ddb = DynamoDBDocumentClient.from(
+  new DynamoDBClient({
+    region,
+    ...(ddbEndpoint && { endpoint: ddbEndpoint, credentials: localCreds })
+  })
+);
+
+const sns = new SNSClient({
+  region,
+  ...(snsEndpoint && { endpoint: snsEndpoint, credentials: localCreds })
+});
 
 function minutesUntilArrival(arrivalTimeStr) {
   if (!arrivalTimeStr) return 60;
@@ -19,8 +38,10 @@ function minutesUntilArrival(arrivalTimeStr) {
 }
 
 exports.handler = async () => {
-  const tableName = process.env.JOURNEYS_TABLE;
-  const topicArn = process.env.ALERTS_TOPIC_ARN;
+  const tableName = process.env.JOURNEYS_TABLE || "FogModeJourneys";
+  const topicArn =
+    process.env.ALERTS_TOPIC_ARN ||
+    `arn:aws:sns:${region}:000000000000:fog-mode-connection-alerts`;
   const today = new Date().toISOString().slice(0, 10);
   const nowMs = Date.now();
 

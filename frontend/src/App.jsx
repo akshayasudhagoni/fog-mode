@@ -1,6 +1,11 @@
 import { useState, useEffect } from "react";
 import "./index.css";
 import { LANGUAGE_OPTIONS, TRANSLATIONS } from "./i18n";
+import {
+  analyzeDelayHistory,
+  evaluateJourneyReliability,
+  extractStationDelaySeries
+} from "./utils/reliabilityEngine.js";
 
 const API_BASE_URL = "http://localhost:5000";
 
@@ -28,6 +33,44 @@ const FESTIVAL_CALENDAR_2026 = [
 
 const SAFETY_BUFFER_MINUTES = 5;
 
+function DelaySparkline({ values = [] }) {
+  if (!Array.isArray(values) || values.length < 2) return null;
+  const max = Math.max(...values.map((v) => Math.max(0, Number(v) || 0)), 10);
+  const points = values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * 116 + 2;
+      const y = 32 - (Math.max(0, Number(v) || 0) / max) * 26;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <svg width="120" height="36" viewBox="0 0 120 36" aria-label="Station delay history sparkline">
+      <polyline fill="none" stroke="currentColor" strokeWidth="2" points={points} />
+    </svg>
+  );
+}
+
+function toPassengerTrend(stats, t) {
+  if (!stats) return null;
+  const freqPct = Math.round((stats.lateFrequency || 0) * 100);
+  const patternLabel =
+    stats.historyClassification === "Unusual spike"
+      ? t.unusualDelay || "Much later than usual today"
+      : stats.historyClassification === "Frequently late"
+        ? t.oftenLate || "Often runs late"
+        : t.usuallyOnTime || "Usually on time";
+
+  const delta = Math.abs(stats.trendDeltaMins || 0);
+  const trendLabel =
+    stats.trend === "Recovering"
+      ? t.makingUpTime || `Catching up on time (${delta}m)`
+      : stats.trend === "Falling behind"
+        ? t.losingTime || `Getting later (+${delta}m)`
+        : t.steadyPace || "Delay staying about the same";
+
+  return { freqPct, patternLabel, trendLabel };
+}
+
 function parseISODateOnly(dateStr) {
   if (!dateStr) return null;
   const part = String(dateStr).slice(0, 10);
@@ -43,13 +86,14 @@ function getTodayDateString() {
 
 function getDateRelation(dateStr) {
   if (!dateStr) return "unknown";
-  const today = parseISODateOnly(getTodayDateString()).getTime();
+  const today = parseISODateOnly(getTodayDateString())?.getTime();
   const target = parseISODateOnly(dateStr)?.getTime();
-  if (!target) return "unknown";
+  if (!today || !target) return "unknown";
   const diffDays = Math.round((target - today) / 86400000);
   if (diffDays < 0) return "past";
-  if (diffDays > 1) return "future";
-  return "active";
+  if (diffDays === 0) return "today";
+  if (diffDays === 1) return "tomorrow";
+  return "future";
 }
 
 function extractHistoricalAverageDelay(delayData, stationCode) {
@@ -62,15 +106,52 @@ function extractHistoricalAverageDelay(delayData, stationCode) {
     const val = candidate?.avg_delay ?? candidate?.average_delay ?? candidate?.delay_min ?? null;
     if (typeof val === "number" && Number.isFinite(val)) return Math.max(0, Math.round(val));
   }
-  if (Array.isArray(delayData.history) && delayData.history.length > 0) {
-    const numeric = delayData.history
-      .map((item) => item?.delay ?? item?.delay_min ?? item?.avg_delay)
-      .filter((v) => typeof v === "number" && Number.isFinite(v));
-    if (numeric.length > 0) {
-      return Math.max(0, Math.round(numeric.reduce((a, b) => a + b, 0) / numeric.length));
-    }
+  const series = extractStationDelaySeries(delayData, stationCode);
+  if (series.length > 0) {
+    return Math.max(0, Math.round(series.reduce((a, b) => a + b, 0) / series.length));
   }
   return null;
+}
+
+function extractHistoricalDelayForDate(delayData, targetDate, stationCode) {
+  const list = Array.isArray(delayData?.history)
+    ? delayData.history
+    : Array.isArray(delayData?.delays)
+      ? delayData.delays
+      : [];
+
+  const targetYMD = String(targetDate || "").slice(0, 10);
+  const code = String(stationCode || "").trim().toUpperCase();
+
+  const pickDelay = (entry) => {
+    const raw =
+      entry?.delay_min ??
+      entry?.delay ??
+      entry?.avg_delay ??
+      entry?.arr_delay ??
+      entry?.arrival_delay;
+    const num = Number(raw);
+    return Number.isFinite(num) ? Math.max(0, Math.round(num)) : null;
+  };
+
+  if (targetYMD) {
+    for (const entry of list) {
+      const entryCode = String(entry?.station_code || entry?.code || code || "")
+        .trim()
+        .toUpperCase();
+      if (code && entryCode && entryCode !== code) continue;
+
+      const entryDate = String(
+        entry?.date || entry?.journey_date || entry?.doj || entry?.run_date || ""
+      ).slice(0, 10);
+      if (entryDate === targetYMD) {
+        const val = pickDelay(entry);
+        if (val !== null) return val;
+      }
+    }
+  }
+
+  return extractHistoricalAverageDelay(delayData, stationCode);
 }
 
 function detectCrowdFromDate(dateOrDateTime, holidaysList = []) {
@@ -86,7 +167,6 @@ function detectCrowdFromDate(dateOrDateTime, holidaysList = []) {
   const targetMs = target.getTime();
   const dayMs = 86400000;
 
-  // Check DynamoDB holidays first (supports 2026, 2027+)
   for (const h of holidaysList) {
     const hDate = parseISODateOnly(h.holidayDate)?.getTime();
     if (!hDate) continue;
@@ -101,7 +181,6 @@ function detectCrowdFromDate(dateOrDateTime, holidaysList = []) {
     }
   }
 
-  // Fallback to static 2026 calendar if DynamoDB list is empty
   for (const fest of FESTIVAL_CALENDAR_2026) {
     const start = parseISODateOnly(fest.start).getTime();
     const end = parseISODateOnly(fest.end).getTime();
@@ -164,17 +243,15 @@ function makeEmptyLeg(id) {
 }
 
 const HIGH_TRAFFIC_STATIONS = new Set([
-  // Tier-1 Metros
-  "SC", "HYB", "KCG", "CHZ",                      // Hyderabad
-  "NDLS", "DLI", "NZM", "ANVT",                   // Delhi
-  "CSMT", "BCT", "MMCT", "LTT", "BDTS", "DR",     // Mumbai
-  "SBC", "YPR", "SMVB", "KJM",                    // Bengaluru
-  "MAS", "MS", "TBM",                             // Chennai
-  "HWH", "SDAH", "KOAA", "SHM",                   // Kolkata
-  // Major Growing Hubs (incl. Vizag & Vijayawada)
-  "VSKP", "DVD", "SCM",                           // Visakhapatnam & Duvvada
-  "BZA",                                          // Vijayawada
-  "PUNE", "ADI", "JP", "LKO", "PNBE", "CNB"       // Pune, Ahmedabad, Jaipur, Lucknow, Patna, Kanpur
+  "SC", "HYB", "KCG", "CHZ",
+  "NDLS", "DLI", "NZM", "ANVT",
+  "CSMT", "BCT", "MMCT", "LTT", "BDTS", "DR",
+  "SBC", "YPR", "SMVB", "KJM",
+  "MAS", "MS", "TBM",
+  "HWH", "SDAH", "KOAA", "SHM",
+  "VSKP", "DVD", "SCM",
+  "BZA",
+  "PUNE", "ADI", "JP", "LKO", "PNBE", "CNB"
 ]);
 
 function getHaversineKm(lat1, lon1, lat2, lon2) {
@@ -184,7 +261,7 @@ function getHaversineKm(lat1, lon1, lat2, lon2) {
     return null;
   }
   const toRad = (deg) => (deg * Math.PI) / 180;
-  const R = 6371; // Earth radius in km
+  const R = 6371;
   const dLat = toRad(nLat2 - nLat1);
   const dLon = toRad(nLon2 - nLon1);
   const a =
@@ -205,25 +282,23 @@ function getTrafficProfile(arrivalTimeStr, fromCode, toCode) {
     };
   }
 
-  // Morning (08:00–10:59) & Evening (17:00–20:59) peak hours
   const isPeak = (hour >= 8 && hour < 11) || (hour >= 17 && hour < 21);
-  // Late night (23:00–05:59)
   const isLateNight = hour >= 23 || hour < 6;
 
   if (isPeak) {
     return {
-      minPerKm: isHighTrafficCity ? 5.5 : 4.0, // ~11 km/h in peak rush
+      minPerKm: isHighTrafficCity ? 5.5 : 4.0,
       label: isHighTrafficCity ? "Heavy city rush hour" : "Peak hour traffic"
     };
   }
   if (isLateNight) {
     return {
-      minPerKm: 2.0, // ~30 km/h clear roads
+      minPerKm: 2.0,
       label: "Light late-night traffic"
     };
   }
   return {
-    minPerKm: isHighTrafficCity ? 3.5 : 2.8, // ~17 km/h daytime
+    minPerKm: isHighTrafficCity ? 3.5 : 2.8,
     label: isHighTrafficCity ? "Moderate city traffic" : "Normal daytime traffic"
   };
 }
@@ -243,19 +318,21 @@ function estimateInterStationTransfer(fromStation, toStation, arrivalTimeStr = "
     return {
       minutes: isPeak ? 60 : 45,
       distanceKm: null,
-      reason: `Default inter-station estimate (${traffic.label}; coordinates unavailable)`
+      reason: `Approx. inter-station fallback (${traffic.label}; coordinates unavailable, not confirmed)`
     };
   }
 
-  // Road distance is typically ~1.35x straight-line distance in Indian cities
   const roadKm = Math.round(straightKm * 1.35 * 10) / 10;
-  // Road travel time based on time-of-day traffic + 15 min exit/cab/entry buffer
-  const minutes = Math.max(25, Math.round(roadKm * traffic.minPerKm + 15));
+  const cityMins = Math.min(roadKm, 15) * traffic.minPerKm;
+  const highwayRate =
+    traffic.label.includes("Peak") || traffic.label.includes("rush") ? 1.35 : 1.15;
+  const highwayMins = Math.max(0, roadKm - 15) * highwayRate;
+  const minutes = Math.max(25, Math.round(cityMins + highwayMins + 15));
 
   return {
     minutes,
     distanceKm: roadKm,
-    reason: `~${roadKm} km road estimate · ${traffic.label} (+15 min exit/entry buffer)`
+    reason: `Approx. ~${roadKm} km road estimate (1.35× straight-line, unconfirmed) · ${traffic.label} (+15 min buffer)`
   };
 }
 
@@ -309,8 +386,8 @@ function App() {
   const [searchLoading, setSearchLoading] = useState({});
   const [searchErrors, setSearchErrors] = useState({});
   const [result, setResult] = useState(null);
+  const [journeyReliability, setJourneyReliability] = useState(null);
 
-  // Alternative trains state
   const [altTrains, setAltTrains] = useState({});
   const [altLoading, setAltLoading] = useState({});
   const [altErrors, setAltErrors] = useState({});
@@ -404,7 +481,6 @@ function App() {
     setSavedJourneys(next);
     localStorage.setItem("fogmode_saved_journeys", JSON.stringify(next));
 
-    // Sync to DynamoDB (LocalStack)
     fetch(`${API_BASE_URL}/api/journeys`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -429,6 +505,7 @@ function App() {
       setLegs(entry.legs.map((l) => ({ ...makeEmptyLeg(l.id), ...l })));
     }
     setResult(null);
+    setJourneyReliability(null);
     setAltTrains({});
     setActivePage("planner");
   }
@@ -439,87 +516,111 @@ function App() {
     setSavedJourneys(next);
     localStorage.setItem("fogmode_saved_journeys", JSON.stringify(next));
 
-    // Sync delete to DynamoDB (LocalStack)
     fetch(`${API_BASE_URL}/api/journeys/${encodeURIComponent(targetId)}`, {
       method: "DELETE"
     }).catch((err) => console.error("Sync delete error:", err));
   }
 
   function loadDemoJourney() {
-  const sc = { code: "SC", name: "Secunderabad Jn", lat: 17.4344, lng: 78.5016 };
-  const vskp = { code: "VSKP", name: "Visakhapatnam Jn", lat: 17.7215, lng: 83.2896 };
+    const sc = { code: "SC", name: "Secunderabad Jn", lat: 17.4344, lng: 78.5016 };
+    const vskp = { code: "VSKP", name: "Visakhapatnam Jn", lat: 17.7215, lng: 83.2896 };
 
-  setSource(sc.name);
-  setSourceStation(sc);
-  setDestination(vskp.name);
-  setDestinationStation(vskp);
-  setJourneyDate(getTodayDateString());
+    setSource(sc.name);
+    setSourceStation(sc);
+    setDestination(vskp.name);
+    setDestinationStation(vskp);
+    setJourneyDate(getTodayDateString());
 
-  setLegs([
-    {
-      ...makeEmptyLeg(1),
-      train: "12704 - FALAKNUMA EXP",
-      trainNumber: "12704",
-      trainName: "FALAKNUMA EXP",
-      from: "SC",
-      to: "BZA",
-      departure: "15:55",
-      arrival: "21:20",
-      liveStatus: {
-        runningStatus: "Delayed",
-        currentStation: "Khammam (KMT)",
-        delayMinutes: 45,
-        lastUpdated: "Just now"
+    setLegs([
+      {
+        ...makeEmptyLeg(1),
+        train: "12704 - FALAKNUMA EXP",
+        trainNumber: "12704",
+        trainName: "FALAKNUMA EXP",
+        from: "SC",
+        to: "BZA",
+        departure: "15:55",
+        arrival: "21:20",
+        liveStatus: {
+          runningStatus: "Delayed",
+          currentStation: "Khammam (KMT)",
+          delayMinutes: 45,
+          lastUpdated: "Just now"
+        },
+        delayHistory: {
+          history: [
+            { station_code: "BZA", delay_min: 10 },
+            { station_code: "BZA", delay_min: 18 },
+            { station_code: "BZA", delay_min: 12 },
+            { station_code: "BZA", delay_min: 24 },
+            { station_code: "BZA", delay_min: 32 }
+          ]
+        }
+      },
+      {
+        ...makeEmptyLeg(2),
+        train: "12728 - GODAVARI EXP",
+        trainNumber: "12728",
+        trainName: "GODAVARI EXP",
+        from: "BZA",
+        to: "VSKP",
+        departure: "21:40",
+        arrival: "05:35"
       }
-    },
-    {
-      ...makeEmptyLeg(2),
-      train: "12728 - GODAVARI EXP",
-      trainNumber: "12728",
-      trainName: "GODAVARI EXP",
-      from: "BZA",
-      to: "VSKP",
-      departure: "21:40",
-      arrival: "05:35"
-    }
-  ]);
+    ]);
 
-  setResult(null);
-  setAltTrains({});
-  showToast("Demo Journey Loaded", "Secunderabad → Vijayawada → Visakhapatnam (45 min delay simulated).", "info");
-}
+    setResult(null);
+    setJourneyReliability(null);
+    setAltTrains({});
+    showToast("Demo Journey Loaded", "Secunderabad → Vijayawada → Visakhapatnam (45 min delay simulated).", "info");
+  }
 
   async function findAlternativeTrains(connectionItem) {
     const legIdx = connectionItem.number - 1;
-    const fromCode = legs[legIdx + 1]?.from || legs[legIdx]?.to;
-    const toCode = legs[legIdx + 1]?.to || destinationStation?.code;
-    const excludeTrain = legs[legIdx + 1]?.trainNumber || "";
+    const curLeg = legs[legIdx];
+    const nextLeg = legs[legIdx + 1];
+    const fromCode = nextLeg?.from || curLeg?.to;
+    const toCode = nextLeg?.to || destinationStation?.code;
+    const excludeTrain = nextLeg?.trainNumber || "";
 
     if (!fromCode || !toCode) return;
 
-    // Earliest safe departure from transfer math
-    const arrMin = getMinutes(legs[legIdx]?.arrival);
-    const earliestSafe =
-      arrMin !== null
-        ? (arrMin + (connectionItem.delayMinutes || 0) + (connectionItem.required || 0)) % 1440
-        : null;
+    let afterTime = "";
 
-    // Also strictly after the risky Leg 2 train's scheduled departure
-    const leg2DepMin = getMinutes(legs[legIdx + 1]?.departure);
-    const minDepAfterLeg2 = leg2DepMin !== null ? (leg2DepMin + 1) % 1440 : null;
-
-    let minMinutes = null;
-    if (earliestSafe !== null && minDepAfterLeg2 !== null) {
-      minMinutes = Math.max(earliestSafe, minDepAfterLeg2);
-    } else {
-      minMinutes = earliestSafe ?? minDepAfterLeg2;
+    if (curLeg?.arrivalDateTime && nextLeg?.departureDateTime) {
+      const arrMs = new Date(curLeg.arrivalDateTime).getTime();
+      const leg2DepMs = new Date(nextLeg.departureDateTime).getTime();
+      if (Number.isFinite(arrMs) && Number.isFinite(leg2DepMs)) {
+        const earliestSafeMs =
+          arrMs + ((connectionItem.delayMinutes || 0) + (connectionItem.required || 0)) * 60000;
+        const minDepMs = Math.max(earliestSafeMs, leg2DepMs + 60000);
+        const minDate = new Date(minDepMs);
+        afterTime = `${String(minDate.getHours()).padStart(2, "0")}:${String(minDate.getMinutes()).padStart(2, "0")}`;
+      }
     }
 
-    let afterTime = "";
-    if (minMinutes !== null) {
-      const h = String(Math.floor(minMinutes / 60)).padStart(2, "0");
-      const m = String(minMinutes % 60).padStart(2, "0");
-      afterTime = `${h}:${m}`;
+    if (!afterTime) {
+      const arrMin = getMinutes(curLeg?.arrival);
+      const leg2DepMin = getMinutes(nextLeg?.departure);
+
+      const earliestSafe =
+        arrMin !== null
+          ? (arrMin + (connectionItem.delayMinutes || 0) + (connectionItem.required || 0)) % 1440
+          : null;
+      const minDepAfterLeg2 = leg2DepMin !== null ? (leg2DepMin + 1) % 1440 : null;
+
+      let minMinutes = null;
+      if (earliestSafe !== null && minDepAfterLeg2 !== null) {
+        minMinutes = Math.max(earliestSafe, minDepAfterLeg2);
+      } else {
+        minMinutes = earliestSafe ?? minDepAfterLeg2;
+      }
+
+      if (minMinutes !== null) {
+        const h = String(Math.floor(minMinutes / 60)).padStart(2, "0");
+        const m = String(minMinutes % 60).padStart(2, "0");
+        afterTime = `${h}:${m}`;
+      }
     }
 
     setAltLoading((c) => ({ ...c, [connectionItem.number]: true }));
@@ -547,7 +648,6 @@ function App() {
     }
   }
 
-  // Search railway stations for overall journey endpoints.
   useEffect(() => {
     const fields = [
       { key: "source", query: source.trim() },
@@ -601,7 +701,6 @@ function App() {
     };
   }, [source, destination, sourceStation, destinationStation]);
 
-  // Load saved journeys from DynamoDB (LocalStack) on mount.
   useEffect(() => {
     fetch(`${API_BASE_URL}/api/journeys`)
       .then((res) => res.json())
@@ -610,12 +709,9 @@ function App() {
           setSavedJourneys(data.journeys);
         }
       })
-      .catch(() => {
-        // Silently fall back to existing localStorage state
-      });
+      .catch(() => {});
   }, []);
 
-  // Load holidays from DynamoDB (LocalStack) on mount.
   useEffect(() => {
     fetch(`${API_BASE_URL}/api/holidays`)
       .then((res) => res.json())
@@ -624,9 +720,7 @@ function App() {
           setDbHolidays(data.holidays);
         }
       })
-      .catch(() => {
-        // Silently fall back to FESTIVAL_CALENDAR_2026
-      });
+      .catch(() => {});
   }, []);
 
   function updateEndpoint(field, value) {
@@ -639,6 +733,7 @@ function App() {
     }
     setEndpointSearchResults((c) => ({ ...c, [field]: [] }));
     setResult(null);
+    setJourneyReliability(null);
     setAltTrains({});
   }
 
@@ -652,15 +747,16 @@ function App() {
     }
     setEndpointSearchResults((c) => ({ ...c, [field]: [] }));
     setResult(null);
+    setJourneyReliability(null);
     setAltTrains({});
   }
 
   function updateProfile(field, value) {
     setPassengerProfile((c) => ({ ...c, [field]: value }));
     setResult(null);
+    setJourneyReliability(null);
   }
 
-  // Search trains whenever train input changes.
   const searchSignature = legs.map((l) => `${l.id}:${l.train}:${l.trainNumber}`).join("|");
   useEffect(() => {
     const controllers = [];
@@ -708,7 +804,6 @@ function App() {
     };
   }, [searchSignature]);
 
-  // Retrieve schedules for selected trains.
   const scheduleSignature = [
     journeyDate,
     ...legs.map((l, i) => `${l.id}:${l.trainNumber}:${i === 0 ? journeyDate : l.journeyDate || journeyDate}`)
@@ -752,11 +847,43 @@ function App() {
     return () => controllers.forEach((c) => c.abort());
   }, [scheduleSignature]);
 
-  // Fetch live status (active/past) or delay history (future).
-  async function fetchLiveOrHistoryForLeg(leg, index, signal) {
+  async function fetchDelayHistoryForLeg(leg, signal) {
+    setLegs((c) => c.map((i) => (i.id === leg.id ? { ...i, delayHistoryLoading: true } : i)));
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/train/delay-history`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          train_number: leg.trainNumber,
+          train_no: leg.trainNumber,
+          ...(leg.to ? { station_code: leg.to } : {})
+        }),
+        signal
+      });
+      const data = await res.json();
+      setLegs((c) =>
+        c.map((i) => (i.id === leg.id ? { ...i, delayHistory: res.ok ? data : null, delayHistoryLoading: false } : i))
+      );
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        setLegs((c) => c.map((i) => (i.id === leg.id ? { ...i, delayHistoryLoading: false } : i)));
+      }
+    }
+  }
+
+  async function fetchLiveOrHistoryForLeg(leg, index, signal, { force = false } = {}) {
     const legDate = index === 0 ? journeyDate : leg.journeyDate || journeyDate;
     if (!leg.trainNumber || !legDate) return;
     const dateRel = getDateRelation(legDate);
+
+    if (dateRel === "past") {
+      if (!leg.delayHistory || force) {
+        await fetchDelayHistoryForLeg(leg, signal);
+      }
+      if (leg.liveStatus && !force) {
+        return;
+      }
+    }
 
     if (dateRel === "future") {
       setLegs((c) =>
@@ -764,22 +891,7 @@ function App() {
           i.id === leg.id ? { ...i, liveStatus: null, liveStatusError: "", delayHistoryLoading: true } : i
         )
       );
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/train/delay-history`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ train_number: leg.trainNumber, train_no: leg.trainNumber }),
-          signal
-        });
-        const data = await res.json();
-        setLegs((c) =>
-          c.map((i) => (i.id === leg.id ? { ...i, delayHistory: res.ok ? data : null, delayHistoryLoading: false } : i))
-        );
-      } catch (err) {
-        if (err.name !== "AbortError") {
-          setLegs((c) => c.map((i) => (i.id === leg.id ? { ...i, delayHistoryLoading: false } : i)));
-        }
-      }
+      await fetchDelayHistoryForLeg(leg, signal);
       return;
     }
 
@@ -812,7 +924,7 @@ function App() {
 
   const liveSignature = [
     journeyDate,
-    ...legs.map((l, i) => `${l.id}:${l.trainNumber}:${i === 0 ? journeyDate : l.journeyDate || journeyDate}`)
+    ...legs.map((l, i) => `${l.id}:${l.trainNumber}:${l.to}:${i === 0 ? journeyDate : l.journeyDate || journeyDate}`)
   ].join("|");
 
   useEffect(() => {
@@ -873,6 +985,7 @@ function App() {
       })
     );
     setResult(null);
+    setJourneyReliability(null);
     setAltTrains({});
   }
 
@@ -902,6 +1015,7 @@ function App() {
     );
     setSearchResults((c) => ({ ...c, [id]: [] }));
     setResult(null);
+    setJourneyReliability(null);
     setAltTrains({});
   }
 
@@ -941,6 +1055,7 @@ function App() {
       })
     );
     setResult(null);
+    setJourneyReliability(null);
     setAltTrains({});
   }
 
@@ -1011,7 +1126,7 @@ function App() {
         title: "Inter-station transfer required",
         text:
           detectedType === "inter"
-            ? `Your train arrives at ${fromLabel}, but your next train departs from ${toLabel}. Allow extra travel time between stations.`
+            ? `Your train arrives at ${fromLabel}, but your next train departs from ${toLabel}. Road times are approximate estimates.`
             : `Manually marked as an inter-station transfer (stations match: ${fromLabel}).`
       };
     }
@@ -1056,7 +1171,6 @@ function App() {
       const p1Nums = String(arrPf).match(/\d+/g)?.map(Number) || [];
       const p2Nums = String(depPf).match(/\d+/g)?.map(Number) || [];
       if (p1Nums.length && p2Nums.length) {
-        // Worst-case platform gap (e.g., 5 -> "6;7" uses 5 -> 7 = 2 platforms apart)
         const diff = Math.max(
           ...p1Nums.flatMap((a) => p2Nums.map((b) => Math.abs(a - b)))
         );
@@ -1102,6 +1216,7 @@ function App() {
     }
 
     const connections = [];
+    const simConnections = [];
 
     for (let i = 0; i < legs.length - 1; i++) {
       const current = legs[i];
@@ -1117,14 +1232,25 @@ function App() {
           ? Math.max(0, current.liveStatus.delayMinutes)
           : null;
 
-      if (dateRel === "future") {
+      if (dateRel === "past") {
+        if (liveDelay !== null && !current.liveStatus?.isLiveMismatch) {
+          delayMode = "actual_past";
+          delayMinutes = liveDelay;
+        } else {
+          const hist = extractHistoricalDelayForDate(current.delayHistory, legDate, current.to);
+          if (hist !== null) {
+            delayMode = "historical";
+            delayMinutes = hist;
+          }
+        }
+      } else if (dateRel === "future") {
         const hist = extractHistoricalAverageDelay(current.delayHistory, current.to);
         if (hist !== null) {
           delayMode = "historical";
           delayMinutes = hist;
         }
       } else if (liveDelay !== null) {
-        delayMode = dateRel === "past" ? "actual_past" : "live";
+        delayMode = "live";
         delayMinutes = liveDelay;
       }
 
@@ -1147,6 +1273,9 @@ function App() {
         if (available < -720) available += 1440;
       }
 
+      const stationHistorySeries = extractStationDelaySeries(current.delayHistory, current.to);
+      const historyStats = analyzeDelayHistory(stationHistorySeries, 15, delayMinutes);
+
       if (sameTrain) {
         connections.push({
           number: i + 1,
@@ -1156,6 +1285,7 @@ function App() {
           required: 0,
           remaining: Math.max(0, available),
           confidence: { score: 98, level: "High", reasons: [] },
+          historyStats,
           dateRel,
           delayMode,
           delayMinutes: 0
@@ -1190,6 +1320,7 @@ function App() {
         5,
         estimate.base + estimate.walking + estimate.luggage + estimate.mobility + estimate.crowd + estimate.safetyBuffer
       );
+      const scheduledBufferMins = Math.max(available + delayMinutes, required);
       const remaining = available - required;
       const risk = remaining < 0 ? "Critical" : remaining < 15 ? "High" : remaining < 30 ? "Moderate" : "Safe";
 
@@ -1197,7 +1328,11 @@ function App() {
       const reasons = [];
       if (delayMode === "historical") {
         score -= 30;
-        reasons.push("Using typical historical delay (future date)");
+        reasons.push(
+          dateRel === "past"
+            ? "Using delay history for past date"
+            : "Using typical historical delay (future date)"
+        );
       } else if (delayMode === "none") {
         score -= 35;
         reasons.push("No live or historical delay reported");
@@ -1208,15 +1343,28 @@ function App() {
       }
       if (transferType === "inter") {
         score -= 10;
-        reasons.push("Inter-station road time is estimated");
+        reasons.push("Inter-station road time is an unconfirmed estimate");
       } else if (!base.platformConfirmed) {
         score -= 5;
         reasons.push("Platform numbers not reported");
       }
       score = Math.max(15, score);
 
+      const connIdx = simConnections.length;
+      simConnections.push({
+        id: `conn-${i + 1}`,
+        station: getStationLabel(current, current.to),
+        scheduledBufferMins,
+        transferProfile: {
+          minMins: Math.max(3, Math.round(base.minutes * 0.6)),
+          modeMins: base.minutes,
+          maxMins: Math.max(base.minutes + 6, Math.round(required * 1.15))
+        }
+      });
+
       connections.push({
         number: i + 1,
+        connIdx,
         sameTrain: false,
         available,
         required,
@@ -1224,6 +1372,7 @@ function App() {
         transferType,
         risk,
         estimate,
+        historyStats,
         dateRel,
         delayMode,
         delayMinutes,
@@ -1234,14 +1383,60 @@ function App() {
       });
     }
 
-    setResult(connections);
+    const simLegs = legs.slice(0, Math.max(1, simConnections.length)).map((leg, idx) => {
+      const conn = connections.find((c) => !c.sameTrain && c.connIdx === idx);
+      return {
+        trainNumber: leg.trainNumber,
+        to: leg.to,
+        liveStatus: leg.liveStatus,
+        currentDelayMins: conn ? conn.delayMinutes : 0,
+        delayHistory: extractStationDelaySeries(leg.delayHistory, leg.to)
+      };
+    });
+
+    const hasFutureOrLiveLeg = connections.some((c) => !c.sameTrain && c.dateRel !== "past");
+    const reliabilitySeed = `${sourceStation.code}|${destinationStation.code}|${journeyDate}|${simLegs
+      .map((l) => `${l.trainNumber}:${l.to}:${l.currentDelayMins}`)
+      .join(",")}`;
+
+    const reliability = hasFutureOrLiveLeg
+      ? evaluateJourneyReliability(
+          {
+            dataAgeMins: 0,
+            legs: simLegs,
+            connections: simConnections
+          },
+          { samples: 800, safetyMarginMins: 2, seed: reliabilitySeed }
+        )
+      : {
+          journeySuccessProb: connections.every((c) => c.remaining >= 0) ? 1 : 0,
+          connectionProbabilities: [],
+          reasons: [],
+          availabilityDisclaimer: "Historical replay — actual outcome based on recorded journey inputs."
+        };
+
+    const enriched = connections.map((item) => {
+      if (item.sameTrain) return { ...item, connectionProb: 0.98 };
+      if (item.dateRel === "past") {
+        return {
+          ...item,
+          isPastReplay: true,
+          connectionProb: item.remaining >= 0 ? 1 : 0
+        };
+      }
+      const p = reliability.connectionProbabilities?.[item.connIdx]?.successProb ?? reliability.journeySuccessProb;
+      return { ...item, connectionProb: p };
+    });
+
+    setJourneyReliability(reliability);
+    setResult(enriched);
     setAltTrains({});
 
-    const worst = connections.some((c) => c.risk === "Critical")
+    const worst = enriched.some((c) => c.risk === "Critical")
       ? "Critical"
-      : connections.some((c) => c.risk === "High")
+      : enriched.some((c) => c.risk === "High")
       ? "High"
-      : connections.some((c) => c.risk === "Moderate")
+      : enriched.some((c) => c.risk === "Moderate")
       ? "Moderate"
       : "Safe";
 
@@ -1301,9 +1496,9 @@ function App() {
           <div className="status-dot" />
           <span>Loko API connected</span>
           <div className="aws-badge">
-  <span>AWS Serverless</span>
-  <small>API GW · Lambda · DynamoDB · EventBridge</small>
-</div>
+            <span>AWS Serverless (Local/SAM)</span>
+            <small>API GW · Lambda · DynamoDB · EventBridge</small>
+          </div>
         </div>
       </aside>
 
@@ -1431,14 +1626,14 @@ function App() {
             </section>
 
             <section className="section-heading">
-  <div>
-    <h2>{t.planHeading}</h2>
-    <p>{t.planSub}</p>
-  </div>
-  <button type="button" className="demo-btn" onClick={loadDemoJourney}>
-    Try Demo Journey
-  </button>
-</section>
+              <div>
+                <h2>{t.planHeading}</h2>
+                <p>{t.planSub}</p>
+              </div>
+              <button type="button" className="demo-btn" onClick={loadDemoJourney}>
+                Try Demo Journey
+              </button>
+            </section>
 
             <section className="planner-card">
               <div className="route-fields">
@@ -1593,7 +1788,10 @@ function App() {
                   const legDate = index === 0 ? journeyDate : leg.journeyDate || journeyDate;
                   const dateRel = getDateRelation(legDate);
                   const delayBadge = leg.liveStatus ? formatDelayBadge(leg.liveStatus.delayMinutes) : null;
-                  const histDelay = extractHistoricalAverageDelay(leg.delayHistory, leg.to);
+                  const histDelay =
+                    dateRel === "past"
+                      ? extractHistoricalDelayForDate(leg.delayHistory, legDate, leg.to)
+                      : extractHistoricalAverageDelay(leg.delayHistory, leg.to);
 
                   return (
                     <div className="leg-card" key={leg.id}>
@@ -1671,13 +1869,15 @@ function App() {
                                     ? t.historicalDelayTitle
                                     : dateRel === "past"
                                     ? t.completedJourneyTitle
+                                    : dateRel === "tomorrow"
+                                    ? `${t.liveStatusTitle} (${t.tomorrowLabel})`
                                     : t.liveStatusTitle}
                                 </span>
                                 {legDate && dateRel !== "future" && (
                                   <button
                                     type="button"
                                     className="refresh-status-btn"
-                                    onClick={() => fetchLiveOrHistoryForLeg(leg, index)}
+                                    onClick={() => fetchLiveOrHistoryForLeg(leg, index, undefined, { force: true })}
                                     disabled={leg.liveStatusLoading}
                                   >
                                     {leg.liveStatusLoading ? t.checkingBtn : t.refreshBtn}
@@ -1696,7 +1896,7 @@ function App() {
                                   {leg.delayHistoryLoading
                                     ? "Loading typical historical delay..."
                                     : histDelay !== null
-                                    ? `Live tracking hasn't started for ${legDate}. Using typical historical delay (~${histDelay} min). Check back on your travel day for live updates.`
+                                    ? `Live tracking hasn't started for ${legDate}. Using typical historical delay at ${leg.to || "destination"} (~${histDelay} min).`
                                     : `Live tracking hasn't started for ${legDate}. Using scheduled times as a planning estimate.`}
                                 </p>
                               )}
@@ -1732,6 +1932,15 @@ function App() {
                                     <strong>{leg.liveStatus.lastUpdated || "—"}</strong>
                                   </div>
                                 </div>
+                              )}
+                              {legDate && dateRel === "past" && leg.liveStatus?.isLiveMismatch && (
+                                <p className="live-status-meta">
+                                  {leg.delayHistoryLoading
+                                    ? "Checking delay history for this date..."
+                                    : histDelay !== null
+                                    ? `Upstream live API returned a newer run (${leg.liveStatus.lastUpdated || "today"}); using historical delay for ${legDate} at ${leg.to || "destination"} (~${histDelay} min).`
+                                    : `Upstream live API returned a newer run (${leg.liveStatus.lastUpdated || "today"}); past delay suppressed so replay stays locked.`}
+                                </p>
                               )}
                             </div>
                           </div>
@@ -1893,20 +2102,53 @@ function App() {
                   </span>
                 </div>
 
+                <div className="callout warning" style={{ marginBottom: "12px" }}>
+                  <strong>{t.availabilityTitle}:</strong> {t.availabilityDisclaimer}
+                  {typeof journeyReliability?.journeySuccessProb === "number" && (
+                    <span style={{ marginLeft: "8px" }}>
+                      · {t.chanceToMakeTrip}:{" "}
+                      <strong>{Math.round(journeyReliability.journeySuccessProb * 100)}%</strong>
+                    </span>
+                  )}
+                </div>
+
+                {journeyReliability?.reasons?.length > 0 && (
+                  <div className="callout info" style={{ marginBottom: "12px" }}>
+                    <strong>{t.whyRiskyTitle}</strong>
+                    <ul className="plain-breakdown">
+                      {journeyReliability.reasons.slice(0, 3).map((reason, idx) => (
+                        <li key={idx}>
+                          {reason
+                            .replace(/p80 station delay/gi, t.typicalDelay)
+                            .replace(/worst transfer/gi, t.baseTransferLabel)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 {result.map((item) => {
                   const barPct =
                     item.available > 0
-                      ? Math.min(100, Math.round((item.required / item.available) * 100))
+                      ? Math.min(100, Math.max(4, Math.round((item.required / item.available) * 100)))
                       : 100;
+                  const pInfo = toPassengerTrend(item.historyStats, t);
+                  const cleanReasons = (item.confidence?.reasons || []).map((r) =>
+                    r
+                      .replace("Using HH:MM fallback times", t.approxTimesNote)
+                      .replace("Platform numbers not reported", t.noPlatformNote)
+                  );
 
                   return (
                     <div className="result-card" key={item.number}>
                       <div className="result-left">
                         <span className="eyebrow">
-                          CONNECTION {item.number}
+                          {t.connectionLabel} {item.number}
                           {item.dateRel === "past" && ` · ${t.pastReplayBadge}`}
+                          {item.dateRel === "tomorrow" && ` · ${t.tomorrowLabel}`}
                           {item.dateRel === "future" && ` · ${t.futureEstimateBadge}`}
                         </span>
+
                         {item.sameTrain ? (
                           <>
                             <h3>{t.sameTrainTitle}</h3>
@@ -1916,22 +2158,42 @@ function App() {
                           <>
                             <h3>
                               {item.dateRel === "past"
-                                ? `Would have been ${t[item.risk.toLowerCase()] || item.risk} (${
+                                ? `${t.wouldHaveBeen} ${t[item.risk.toLowerCase()] || item.risk} (${
                                     item.remaining >= 0
-                                      ? `${item.remaining} min to spare`
-                                      : `short by ${Math.abs(item.remaining)} min`
+                                      ? `${item.remaining} ${t.minSpare}`
+                                      : `${t.shortBy} ${Math.abs(item.remaining)} ${t.minLabel}`
                                   })`
                                 : item.remaining >= 0
-                                ? `You have ${item.remaining} min to spare`
-                                : `You are short by ${Math.abs(item.remaining)} min`}
+                                  ? `${t.youHave} ${item.remaining} ${t.minSpare}`
+                                  : `${t.youAreShort} ${Math.abs(item.remaining)} ${t.minLabel}`}
                             </h3>
+
                             <p className="summary-sentence">
-                              {item.available} min available · {item.required} min needed.
+                              {item.available < 0
+                                ? `${Math.abs(item.available)} ${t.minLateForNext}`
+                                : `${item.available} ${t.minAvailable}`}{" "}
+                              · {item.required} {t.minNeeded}.
                               {item.delayMode === "actual_past" &&
-                                ` Actual delay on ${item.legDate}: ${item.delayMinutes} min (Train ${item.trainNumber}).`}
+                                ` ${t.actualDelayOn} ${item.legDate}: ${item.delayMinutes} ${t.minLabel}.`}
                               {item.delayMode === "historical" &&
-                                ` Typical historical delay: ~${item.delayMinutes} min.`}
+                                ` ${t.typicalDelay}: ~${item.delayMinutes} ${t.minLabel}.`}
                             </p>
+
+                            {pInfo && (
+                              <div
+                                className="history-strip"
+                                style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 14px", margin: "10px 0" }}
+                              >
+                                <span>
+                                  {t.lateAtStop}: <strong>{pInfo.freqPct}%</strong>
+                                </span>
+                                <span>
+                                  <strong>{pInfo.patternLabel}</strong>
+                                </span>
+                                <span>{pInfo.trendLabel}</span>
+                                <DelaySparkline values={item.historyStats.chartSeries} />
+                              </div>
+                            )}
 
                             <div className="buffer-bar-track" aria-hidden="true">
                               <div
@@ -1944,28 +2206,23 @@ function App() {
                               <summary>{t.howCalculated}</summary>
                               <ul className="plain-breakdown">
                                 <li>
-                                  Base transfer: <strong>{item.estimate.base} min</strong> ({item.estimate.baseReason})
+                                  {t.baseTransferLabel}: <strong>{item.estimate.base} {t.minLabel}</strong>
                                 </li>
                                 <li>
-                                  Walking pace: <strong>{item.estimate.walking} min</strong>
+                                  {t.walkingPace}: <strong>{item.estimate.walking} {t.minLabel}</strong>
                                 </li>
                                 <li>
-                                  Luggage: <strong>{item.estimate.luggage} min</strong>
+                                  {t.luggage}: <strong>{item.estimate.luggage} {t.minLabel}</strong>
                                 </li>
                                 <li>
-                                  Mobility: <strong>{item.estimate.mobility} min</strong>
+                                  {t.mobility}: <strong>{item.estimate.mobility} {t.minLabel}</strong>
                                 </li>
                                 <li>
-                                  Crowd estimate: <strong>{item.estimate.crowd} min</strong> ({item.estimate.crowdLabel})
+                                  {t.crowd}: <strong>{item.estimate.crowd} {t.minLabel}</strong> ({item.estimate.crowdLabel})
                                 </li>
                                 <li>
-                                  Safety cushion: <strong>{item.estimate.safetyBuffer} min</strong>
+                                  {t.safetyCushion}: <strong>{item.estimate.safetyBuffer} {t.minLabel}</strong>
                                 </li>
-                                {item.dataSource && (
-                                  <li>
-                                    Delay source: <strong>{item.dataSource}</strong>
-                                  </li>
-                                )}
                               </ul>
                             </details>
 
@@ -1977,7 +2234,7 @@ function App() {
                                   onClick={() => findAlternativeTrains(item)}
                                   disabled={altLoading[item.number]}
                                 >
-                                  {altLoading[item.number] ? "Searching..." : "Find next available trains"}
+                                  {altLoading[item.number] ? t.searchingTrains : t.findNextTrains}
                                 </button>
 
                                 {altErrors[item.number] && (
@@ -1989,7 +2246,7 @@ function App() {
                                 {Array.isArray(altTrains[item.number]) && (
                                   <div style={{ marginTop: "8px" }}>
                                     {altTrains[item.number].length === 0 ? (
-                                      <small>No later trains found in the next 8 hours on this route.</small>
+                                      <small>{t.noDirectAlts}</small>
                                     ) : (
                                       <ul className="plain-breakdown">
                                         {altTrains[item.number].map((alt) => (
@@ -1997,26 +2254,24 @@ function App() {
                                             <strong>
                                               {alt.trainNumber} — {alt.trainName}
                                             </strong>
-                                            {alt.departure ? ` · Departs ${alt.departure}` : ""}
-                                            {alt.arrival ? ` → Arrives ${alt.arrival}` : ""}
-                                            {alt.platform ? ` (PF ${alt.platform})` : ""}
-                                            {" "}
-<a
-  href="https://www.irctc.co.in/nget/train-search"
-  target="_blank"
-  rel="noopener noreferrer"
-  className="irctc-link"
-  onClick={() => {
-    const legIdx = item.number - 1;
-    const fromCode = legs[legIdx + 1]?.from || legs[legIdx]?.to || "";
-    const toCode = legs[legIdx + 1]?.to || destinationStation?.code || "";
-    const text = `${alt.trainNumber} (${fromCode} -> ${toCode})`;
-    navigator.clipboard?.writeText(text);
-    showToast("Copied for IRCTC", `${text} copied — paste it on IRCTC.`, "info");
-  }}
->
-  Book on IRCTC ↗
-</a>
+                                            {alt.departure ? ` · ${alt.departure}` : ""}
+                                            {alt.arrival ? ` → ${alt.arrival}` : ""}{" "}
+                                            <a
+                                              href="https://www.irctc.co.in/nget/train-search"
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="irctc-link"
+                                              onClick={() => {
+                                                const legIdx = item.number - 1;
+                                                const fromCode = legs[legIdx + 1]?.from || legs[legIdx]?.to || "";
+                                                const toCode = legs[legIdx + 1]?.to || destinationStation?.code || "";
+                                                const text = `${alt.trainNumber} (${fromCode} -> ${toCode})`;
+                                                navigator.clipboard?.writeText(text);
+                                                showToast("Copied for IRCTC", `${text} copied — paste it on IRCTC.`, "info");
+                                              }}
+                                            >
+                                              Book on IRCTC ↗
+                                            </a>
                                           </li>
                                         ))}
                                       </ul>
@@ -2028,9 +2283,9 @@ function App() {
                           </>
                         )}
 
-                        {item.confidence.reasons.length > 0 && (
+                        {cleanReasons.length > 0 && (
                           <p className="confidence-note">
-                            Data note: {item.confidence.reasons.join("; ")}.
+                            {t.estimateNote}: {cleanReasons.join(" · ")}.
                           </p>
                         )}
                       </div>
@@ -2039,8 +2294,16 @@ function App() {
                         <span className={`risk-pill ${item.risk.toLowerCase()}`}>
                           {t[item.risk.toLowerCase()] || item.risk}
                         </span>
+                        {typeof item.connectionProb === "number" && (
+                          <span className="confidence-pill">
+                            {Math.round(item.connectionProb * 100)}%{" "}
+                            {item.isPastReplay
+                              ? t.historicalOutcome || "historical outcome"
+                              : t.onTimeChance}
+                          </span>
+                        )}
                         <span className={`confidence-pill ${item.confidence.level.toLowerCase()}`}>
-                          {item.confidence.level} {t.confidence} ({item.confidence.score}%)
+                          {t[`conf${item.confidence.level}`] || item.confidence.level} {t.infoQuality}
                         </span>
                       </div>
                     </div>
