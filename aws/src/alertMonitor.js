@@ -6,6 +6,47 @@ const REGION = process.env.AWS_REGION || "us-east-1";
 const DDB_ENDPOINT = process.env.DYNAMODB_ENDPOINT;
 const SNS_ENDPOINT = process.env.SNS_ENDPOINT;
 
+const LOKO_API_BASE = process.env.LOKO_API_BASE || "";
+const LOKO_API_KEY = process.env.LOKO_API_KEY || "";
+
+async function fetchFreshLegDelay(leg, timeoutMs = 3500) {
+  const trainNumber = leg?.trainNumber || leg?.train || leg?.number;
+  if (!LOKO_API_BASE || !trainNumber) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const url = `${LOKO_API_BASE.replace(/\/+$/, "")}/api/train/live-status`;
+    const headers = { "Content-Type": "application/json" };
+    if (LOKO_API_KEY) headers["x-api-key"] = LOKO_API_KEY;
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        trainNumber: String(trainNumber),
+        stationCode: leg?.to || leg?.stationCode || undefined
+      })
+    });
+    if (!res.ok) return null;
+
+    const data = await res.json();
+    const delay = Number(data?.delayMinutes ?? data?.delay ?? NaN);
+    if (!Number.isFinite(delay)) return null;
+
+    return {
+      delayMinutes: delay,
+      updatedAt: data?.updatedAt || data?.lastUpdatedISO || new Date().toISOString()
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const clientConfig = (endpoint) =>
   endpoint
     ? {
@@ -28,15 +69,48 @@ const WATCH_THRESHOLD = 0.72;
 const PROB_DROP_REALERT_DELTA = 0.2;
 const DELAY_JUMP_REALERT_MINS = 15;
 
+const IST_TIME_ZONE = "Asia/Kolkata";
+
+function getIstDateString(now = new Date()) {
+  const dateObj = typeof now === "number" ? new Date(now) : now;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: IST_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(dateObj);
+
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+function getIstClockParts(now = new Date()) {
+  const dateObj = typeof now === "number" ? new Date(now) : now;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: IST_TIME_ZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).formatToParts(dateObj);
+
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return {
+    hour: Number(map.hour),
+    minute: Number(map.minute)
+  };
+}
+
 function minutesUntilArrival(arrivalTimeStr, now = new Date()) {
   if (!arrivalTimeStr) return 60;
   const [h, m] = String(arrivalTimeStr).split(":").map(Number);
   if (Number.isNaN(h) || Number.isNaN(m)) return 60;
 
-  const target = new Date(now);
-  target.setHours(h, m, 0, 0);
-  let diff = Math.round((target.getTime() - now.getTime()) / 60000);
-  if (diff < -720) diff += 1440; // handle overnight trains
+  const { hour: nowH, minute: nowM } = getIstClockParts(now);
+  const nowMinutesOfDay = nowH * 60 + nowM;
+  const targetMinutesOfDay = h * 60 + m;
+
+  let diff = targetMinutesOfDay - nowMinutesOfDay;
+  if (diff < -720) diff += 1440; // handle overnight trains across midnight
   return diff;
 }
 
@@ -47,12 +121,18 @@ function getStalenessFactor(ageMins) {
   return 1.0;
 }
 
-function estimateConnectionProb(journey, effectiveDelayMins, transferP80Mins) {
+function estimateConnectionProb(journey, effectiveDelayMins, transferP80Mins, isStale = false, dataAgeMins = 0) {
+  const scheduledBuffer = Number(journey.scheduledBufferMins ?? 25);
+  const baselineDelay = Number(journey.delayMinutes ?? 0) || 0;
+  const delayDelta = Math.max(0, effectiveDelayMins - baselineDelay);
+
   if (typeof journey.connectionProb === "number" && Number.isFinite(journey.connectionProb)) {
-    return Math.max(0.01, Math.min(0.99, journey.connectionProb));
+    const baseProb = Math.max(0.01, Math.min(0.99, journey.connectionProb));
+    const stalenessPenalty = isStale ? Math.min(0.35, 0.08 + dataAgeMins * 0.005) : 0;
+    const delayPenalty = Math.min(0.45, delayDelta * 0.015);
+    return Math.max(0.01, Math.min(0.99, baseProb - stalenessPenalty - delayPenalty));
   }
 
-  const scheduledBuffer = Number(journey.scheduledBufferMins ?? 25);
   const slack = scheduledBuffer - effectiveDelayMins - transferP80Mins;
   return Math.max(0.05, Math.min(0.98, 0.5 + slack / 40));
 }
@@ -88,7 +168,13 @@ function evaluateAlertPolicy(journey, nowMs = Date.now()) {
 
   const transferP80Mins = Number(journey.transferP80Mins ?? 20);
   const transferP90Mins = Number(journey.transferP90Mins ?? 28);
-  const rawPMake = estimateConnectionProb(journey, effectiveDelayMins, transferP80Mins);
+  const rawPMake = estimateConnectionProb(
+    journey,
+    effectiveDelayMins,
+    transferP80Mins,
+    isStale,
+    dataAgeMins
+  );
   const pMake = Number(rawPMake.toFixed(2));
 
   const prevState = journey.alertState || (journey.overallRisk === "Critical" ? "CRITICAL" : "SAFE");
@@ -166,8 +252,8 @@ function evaluateAlertPolicy(journey, nowMs = Date.now()) {
 exports.handler = async () => {
   const tableName = process.env.JOURNEYS_TABLE || "FogModeJourneys";
   const topicArn = process.env.ALERTS_TOPIC_ARN;
-  const today = new Date().toISOString().slice(0, 10);
   const nowMs = Date.now();
+  const today = getIstDateString(nowMs);
 
   const { Items = [] } = await ddb.send(new ScanCommand({ TableName: tableName }));
   let checked = 0;
@@ -178,13 +264,32 @@ exports.handler = async () => {
     if (journey.date !== today) continue;
     if (journey.alertsActive === false || journey.completed === true) continue;
 
-    const policy = evaluateAlertPolicy(journey, nowMs);
+    // Cheap pre-check using stored interval first (avoids unnecessary Loko calls)
+    const storedIntervalMins = Number(journey.nextPollIntervalMins ?? 10) || 10;
     const lastCheckedMs = journey.lastCheckedAt ? Date.parse(journey.lastCheckedAt) : 0;
+    if (lastCheckedMs && nowMs - lastCheckedMs < storedIntervalMins * 60 * 1000) {
+      continue;
+    }
+
+    let candidateJourney = journey;
+    const firstLeg = Array.isArray(journey.legs) ? journey.legs[0] : null;
+    const refreshed = await fetchFreshLegDelay(firstLeg);
+    if (refreshed) {
+      candidateJourney = {
+        ...journey,
+        delayMinutes: refreshed.delayMinutes,
+        lastLiveUpdateAt: refreshed.updatedAt
+      };
+    }
+
+    const policy = evaluateAlertPolicy(candidateJourney, nowMs);
     if (lastCheckedMs && nowMs - lastCheckedMs < policy.intervalMins * 60 * 1000) {
       continue;
     }
 
     checked++;
+
+    let published = false;
 
     if (policy.shouldAlert && topicArn) {
       const notificationIntent =
@@ -231,11 +336,12 @@ exports.handler = async () => {
           Message: JSON.stringify(payload)
         })
       );
+      published = true;
       alerted++;
     }
 
     const nextSafeAlertSent =
-      policy.nextState === "SAFE" && policy.shouldAlert ? true : Boolean(journey.safeAlertSent);
+      policy.nextState === "SAFE" && published ? true : Boolean(journey.safeAlertSent);
 
     await ddb.send(
       new UpdateCommand({
@@ -248,9 +354,12 @@ exports.handler = async () => {
           ":state": policy.nextState,
           ":safeSent": nextSafeAlertSent,
           ":interval": policy.intervalMins,
-          ":pMake": policy.shouldAlert ? policy.pMake : journey.lastAlertedPMake ?? policy.pMake,
-          ":delay": policy.shouldAlert ? policy.effectiveDelayMins : journey.lastAlertedDelayMins ?? policy.effectiveDelayMins,
-          ":staleState": policy.tier === "SOFT_HEADS_UP" ? policy.nextState : journey.lastStaleAlertState ?? null
+          ":pMake": published ? policy.pMake : journey.lastAlertedPMake ?? null,
+          ":delay": published ? policy.effectiveDelayMins : journey.lastAlertedDelayMins ?? null,
+          ":staleState":
+            published && policy.tier === "SOFT_HEADS_UP"
+              ? policy.nextState
+              : journey.lastStaleAlertState ?? null
         }
       })
     );
@@ -263,7 +372,7 @@ exports.handler = async () => {
       isStale: policy.isStale,
       pointOfNoReturn: policy.pointOfNoReturn,
       intervalMins: policy.intervalMins,
-      alerted: policy.shouldAlert
+      alerted: published
     });
   }
 

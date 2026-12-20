@@ -9,7 +9,7 @@ import {
   AVAILABILITY_DISCLAIMER
 } from "./utils/reliabilityEngine.js";
 
-const API_BASE_URL = "http://localhost:5000";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:5000").replace(/\/+$/, "");
 
 const PACE_OFFSETS = { brisk: -3, normal: 0, slow: 8 };
 const LUGGAGE_OFFSETS = { light: 0, moderate: 5, heavy: 10 };
@@ -944,7 +944,22 @@ function App() {
       controllers.push(controller);
       fetchLiveOrHistoryForLeg(leg, index, controller.signal);
     });
-    return () => controllers.forEach((c) => c.abort());
+
+    const intervalId = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      legs.forEach((leg, index) => {
+        const legDate = index === 0 ? journeyDate : leg.journeyDate || journeyDate;
+        if (!leg.trainNumber || !legDate) return;
+        if (getDateRelation(legDate) !== "today") return;
+        if (leg.liveStatusLoading) return;
+        fetchLiveOrHistoryForLeg(leg, index, undefined, { force: true });
+      });
+    }, 120000);
+
+    return () => {
+      clearInterval(intervalId);
+      controllers.forEach((c) => c.abort());
+    };
   }, [liveSignature]);
 
   function updateLeg(id, field, value) {
@@ -2158,6 +2173,19 @@ function App() {
                                     <span className="live-label">{t.lastUpdatedLabel}</span>
                                     <strong>{leg.liveStatus.lastUpdated || "—"}</strong>
                                   </div>
+                                  {(() => {
+                                    const pf =
+                                      leg.liveStatus?.platform ||
+                                      getStationInfo(leg, leg.to)?.platform ||
+                                      getStationInfo(leg, leg.from)?.platform ||
+                                      null;
+                                    return pf ? (
+                                      <div>
+                                        <span className="live-label">PLATFORM</span>
+                                        <strong>PF {pf}</strong>
+                                      </div>
+                                    ) : null;
+                                  })()}
                                 </div>
                               )}
                               {legDate && dateRel === "past" && leg.liveStatus?.isLiveMismatch && (

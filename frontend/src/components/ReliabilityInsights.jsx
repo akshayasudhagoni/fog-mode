@@ -11,7 +11,7 @@ export default function ReliabilityInsights({
   destinationCode = "",
   translations = {}
 }) {
-  const [minSuccessProb, setMinSuccessProb] = useState(0.75);
+  const [minSuccessProb] = useState(0.75);
 
   const reliability = useMemo(() => evaluateJourneyReliability(journey), [journey]);
   const plan = useMemo(
@@ -21,36 +21,9 @@ export default function ReliabilityInsights({
 
   const reasons = (reliability.reasons || []).slice(0, 2);
   const disclaimerText = translations.availabilityDisclaimer || AVAILABILITY_DISCLAIMER;
-  const pct = Math.round(minSuccessProb * 100);
 
   return (
     <section className="reliability-panel reliability-insights-card">
-      <div className="panel-header-row">
-        <div>
-          <h3 className="reliability-heading">
-            {translations.chanceToMakeTrip || "Chance of making all connections"}:{" "}
-            {(reliability.journeySuccessProb * 100).toFixed(0)}%
-          </h3>
-          <p className="inline-disclaimer">{disclaimerText}</p>
-        </div>
-      </div>
-
-      <label className="threshold-control">
-        <span className="threshold-label">
-          {translations.minReliabilityLabel || "Min reliability"}: {pct}%
-        </span>
-        <input
-          type="range"
-          className="reliability-slider"
-          min="0.4"
-          max="0.95"
-          step="0.05"
-          value={minSuccessProb}
-          onChange={(e) => setMinSuccessProb(Number(e.target.value))}
-          style={{ "--slider-pct": `${((minSuccessProb - 0.4) / (0.95 - 0.4)) * 100}%` }}
-        />
-      </label>
-
       {plan.recommendedReplacement && (
         <div className="replacement-card">
           <strong>{translations.suggestedReplacement || "Suggested Replacement"}:</strong>{" "}

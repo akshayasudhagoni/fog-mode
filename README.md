@@ -212,6 +212,8 @@ AWS_SECRET_ACCESS_KEY=test
 JOURNEYS_TABLE=FogModeJourneys
 HOLIDAYS_TABLE=FogModeHolidays
 AUTO_CREATE_TABLES=true
+ALLOWED_ORIGINS=http://localhost:5173
+RATE_LIMIT_MAX=120
 ```
 
 ### 3. Initialize Tables, Seed Holidays & Start Backend
@@ -229,7 +231,7 @@ node server.js
 ```powershell
 cd frontend
 npm install
-npm run dev
+VITE_API_BASE_URL=http://localhost:5000 npm run dev
 ```
 
 ### 5. Verify Serverless Alert Pipeline (`aws/`)
@@ -256,12 +258,13 @@ $SAM = "C:\Program Files\Amazon\AWSSAMCLI\bin\sam.cmd"
   --stack-name fogmode-stack `
   --s3-bucket fogmode-sam-deploy-019418280174 `
   --capabilities CAPABILITY_IAM
+  --parameter-overrides AllowedOrigins="*"
 ```
 
 After deployment:
 
-1. Copy `ApiUrl` and `AlertsTopicURN` from **CloudFormation -> `fogmode-stack` -> Outputs**.
-2. Subscribe your email to `AlertsTopicURN` in **Amazon SNS** and click **Confirm subscription** in your inbox.
+1. Copy `ApiUrl` and `AlertsTopicArn` from **CloudFormation -> `fogmode-stack` -> Outputs**.
+2. Subscribe your email to `AlertsTopicArn` in **Amazon SNS** and click **Confirm subscription** in your inbox.
 3. Verify the API round-trip:
 
 ```powershell
@@ -291,14 +294,16 @@ Invoke-RestMethod -Method Delete -Uri "$API/journeys/live-test-1"
 | `DELETE /api/journeys/:id` | Delete a saved journey |
 | `GET /api/holidays` | Retrieve festival & holiday rush calendar |
 
-## Future Improvements & Known Limitations
+Implemented Hardening, Limitations & Future Improvements
 
-Telemetry Confidence & Staleness Scoring: Surface data-age badges and widen uncertainty bands when live feeds go dark during dense fog.
+Implemented (Monitoring & API Guards): Explicit Asia/Kolkata date/clock math, staleness/delay penalties on connectionProb, SAFE/WATCH/CRITICAL hysteresis, SNS-gated alert state updates, env-driven VITE_API_BASE_URL, ALLOWED_ORIGINS allowlisting, 64kb body limits, and basic per-IP /api rate limiting.
 
-Hysteresis & Quiet Hours: Add confidence-weighted alert thresholds and user-configurable snooze/quiet windows to prevent borderline flapping.
+Auth & Tenancy Scope (Hackathon): /journeys does not yet enforce Cognito/JWT authentication or per-user ownership isolation.
+
+Alert Delivery Scope: Closed-tab alerts currently ship via Amazon SNS email; SMS/push channels remain on the roadmap.
+
+Advisory Disclaimer: Reliability scores and connection alerts are schedule/telemetry estimates only and do not confirm live berth or seat availability.
 
 Crowdsourced Platform Signals: Fuse official/historical platform data with opt-in passenger reports for last-minute junction shifts.
-
-Production Auth & API Hardening: Add Cognito/JWT auth, rate limiting, strict CORS, and least-privilege IAM roles (replacing open hackathon demo settings) before public rollout.
 
 Multi-Modal Transit Feeds: Integrate live city bus/metro APIs for inter-station transfers instead of relying solely on distance/time-of-day heuristics.

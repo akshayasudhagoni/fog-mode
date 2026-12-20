@@ -26,8 +26,44 @@ const {
 
 const app = express();
 
-app.use(cors());
-app.use(express.json());
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+app.use(
+    cors({
+        origin(origin, callback) {
+            if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+                return callback(null, true);
+            }
+            return callback(new Error("Not allowed by CORS"));
+        }
+    })
+);
+app.use(express.json({ limit: "64kb" }));
+
+// Lightweight per-IP rate limiter for hackathon demo (no external dependency required)
+const rateBuckets = new Map();
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX_REQ = Number(process.env.RATE_LIMIT_MAX || 120);
+
+app.use("/api", (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const now = Date.now();
+    const entry = rateBuckets.get(ip);
+
+    if (!entry || now - entry.windowStart > RATE_WINDOW_MS) {
+        rateBuckets.set(ip, { windowStart: now, count: 1 });
+        return next();
+    }
+
+    entry.count += 1;
+    if (entry.count > RATE_MAX_REQ) {
+        return res.status(429).json({ error: "Too many requests. Please retry shortly." });
+    }
+    return next();
+});
 
 const dynamoAdminClient = new DynamoDBClient(dynamoConfig);
 
@@ -345,7 +381,7 @@ app.post("/api/trains/between", async (req, res) => {
     }
 });
 
-// List saved journeys from DynamoDB (LocalStack)
+// List saved journeys from DynamoDB
 app.get("/api/journeys", async (req, res) => {
     try {
         if (process.env.AUTO_CREATE_TABLES !== "false") {
@@ -368,16 +404,20 @@ app.get("/api/journeys", async (req, res) => {
     }
 });
 
-// Save a journey to DynamoDB (LocalStack)
+// Save a journey to DynamoDB
 app.post("/api/journeys", async (req, res) => {
     try {
         if (process.env.AUTO_CREATE_TABLES !== "false") {
             await ensureTableExists({ tableName: JOURNEYS_TABLE, keyName: "journeyId" });
         }
         const body = req.body || {};
+        if (typeof body !== "object" || Array.isArray(body)) {
+            return res.status(400).json({ error: "Journey object is required" });
+        }
+        const journeyId = String(body.id || body.journeyId || Date.now()).slice(0, 128);
         const item = {
-            journeyId: String(body.id || Date.now()),
             ...body,
+            journeyId,
             updatedAt: new Date().toISOString()
         };
         await docClient.send(
@@ -390,16 +430,20 @@ app.post("/api/journeys", async (req, res) => {
     }
 });
 
-// Delete a journey from DynamoDB (LocalStack)
+// Delete a journey from DynamoDB
 app.delete("/api/journeys/:id", async (req, res) => {
     try {
+        const id = String(req.params.id || "");
+        if (!id || id.length > 128) {
+            return res.status(400).json({ error: "Invalid journey id" });
+        }
         await docClient.send(
             new DeleteCommand({
                 TableName: JOURNEYS_TABLE,
-                Key: { journeyId: String(req.params.id) }
+                Key: { journeyId: id }
             })
         );
-        res.json({ deleted: req.params.id });
+        res.json({ deleted: id });
     } catch (error) {
         console.error("DynamoDB DELETE /api/journeys error:", error.message);
         res.status(500).json({ error: error.message });
@@ -438,6 +482,14 @@ app.get("/api/holidays", async (req, res) => {
         console.error("DynamoDB GET /api/holidays error:", error.message);
         res.status(500).json({ error: error.message });
     }
+});
+
+// Return JSON on CORS rejections instead of an HTML error page
+app.use((err, req, res, next) => {
+    if (err?.message === "Not allowed by CORS") {
+        return res.status(403).json({ error: "Origin not allowed by CORS" });
+    }
+    return next(err);
 });
 
 const PORT = process.env.PORT || 5000;

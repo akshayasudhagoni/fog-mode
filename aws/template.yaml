@@ -2,6 +2,12 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: Fog Mode - Serverless Backend (DynamoDB + Lambda + HTTP API + EventBridge + SNS)
 
+Parameters:
+  AllowedOrigins:
+    Type: String
+    Default: "*"
+    Description: Comma-separated origins for HTTP API CORS (restrict in production).
+
 Globals:
   Function:
     Runtime: nodejs20.x
@@ -12,6 +18,7 @@ Globals:
         JOURNEYS_TABLE: !Ref JourneysTable
         HOLIDAYS_TABLE: !Ref HolidaysTable
         DYNAMODB_ENDPOINT: ""
+        ALLOWED_ORIGINS: !Ref AllowedOrigins
 
 Resources:
   FogModeApi:
@@ -19,7 +26,7 @@ Resources:
     Properties:
       CorsConfiguration:
         AllowOrigins:
-          - "*"
+          - !Ref AllowedOrigins
         AllowMethods:
           - GET
           - POST
@@ -27,6 +34,7 @@ Resources:
           - OPTIONS
         AllowHeaders:
           - Content-Type
+          - Authorization
 
   JourneysTable:
     Type: AWS::DynamoDB::Table
@@ -80,7 +88,7 @@ Resources:
             Path: /journeys/{id}
             Method: DELETE
 
-  # SNS Topic for closed-tab SMS / email / push alerts
+  # SNS Topic for closed-tab email alerts
   FogModeAlertsTopic:
     Type: AWS::SNS::Topic
     Properties:
@@ -96,9 +104,15 @@ Resources:
       Environment:
         Variables:
           ALERTS_TOPIC_ARN: !Ref FogModeAlertsTopic
+          TZ: Asia/Kolkata
       Policies:
         - DynamoDBReadPolicy:
             TableName: !Ref JourneysTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+              Resource: !GetAtt JourneysTable.Arn
         - SNSPublishMessagePolicy:
             TopicName: !GetAtt FogModeAlertsTopic.TopicName
       Events:
