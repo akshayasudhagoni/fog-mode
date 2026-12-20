@@ -28,8 +28,6 @@ Most train trackers stop at a single headline number: *"Train is 25 minutes late
 
 ## Proof of Live Cloud Execution
 
-Save your captured screenshots inside `docs/screenshots/` and they will render automatically here:
-
 ### 1. CloudFormation Stack Outputs (`ApiUrl` & `AlertsTopicURN`)
 ![CloudFormation Outputs](docs/screenshots/cfn-outputs.png)
 
@@ -185,21 +183,26 @@ FogMode/
 `-- shared/
     `-- reliabilityEngine.js
 
-Prerequisites
-Node.js (LTS recommended) and npm
+## Prerequisites
 
-Docker Desktop (for LocalStack / DynamoDB, SNS, and EventBridge) or an AWS account
+- **Node.js** (LTS recommended) and `npm`
+- **Docker Desktop** (for LocalStack / DynamoDB, SNS, and EventBridge) or an AWS account
+- **AWS SAM CLI** (for validating and deploying `aws/template.yaml`)
+- **Loko API Key** configured in `backend/.env`
 
-AWS SAM CLI (for validating and deploying aws/template.yaml)
+---
 
-Loko API Key configured in backend/.env
+## Quick Start (Local / Judge Setup)
 
-Quick Start (Local / Judge Setup)
-1. Start LocalStack (DynamoDB, SNS, EventBridge)
-PowerShell
+### 1. Start LocalStack (DynamoDB, SNS, EventBridge)
+
+```powershell
 docker run --rm -it -p 4566:4566 localstack/localstack
-2. Configure backend/.env
-Code snippet
+```
+
+### 2. Configure `backend/.env`
+
+```dotenv
 PORT=5000
 LOKO_API_KEY=your_loko_api_key_here
 AWS_REGION=ap-south-1
@@ -209,29 +212,43 @@ AWS_SECRET_ACCESS_KEY=test
 JOURNEYS_TABLE=FogModeJourneys
 HOLIDAYS_TABLE=FogModeHolidays
 AUTO_CREATE_TABLES=true
-3. Initialize Tables, Seed Holidays & Start Backend
-PowerShell
+```
+
+### 3. Initialize Tables, Seed Holidays & Start Backend
+
+```powershell
 cd backend
 npm install
 node setupTables.js
 node seedHolidays.js
 node server.js
-4. Start Frontend
-PowerShell
+```
+
+### 4. Start Frontend
+
+```powershell
 cd frontend
 npm install
 npm run dev
-5. Verify Serverless Alert Pipeline (aws/)
-PowerShell
+```
+
+### 5. Verify Serverless Alert Pipeline (`aws/`)
+
+```powershell
 cd aws
 npm install
 node test-sns.js
 node demo-monitor.js
 node invoke-monitor.js
-Deploy to Live AWS (ap-south-1)
-If your AWS account belongs to an organization with an SCP blocking cloudformation:GetTemplate on SAM's managed default stack, bypass --resolve-s3 with an explicit S3 bucket in the same region:
+```
 
-PowerShell
+---
+
+## Deploy to Live AWS (`ap-south-1`)
+
+If your AWS account belongs to an organization with an SCP blocking `cloudformation:GetTemplate` on SAM's managed default stack, bypass `--resolve-s3` with an explicit S3 bucket in the same region:
+
+```powershell
 cd aws
 $SAM = "C:\Program Files\Amazon\AWSSAMCLI\bin\sam.cmd"
 & $SAM deploy `
@@ -239,32 +256,49 @@ $SAM = "C:\Program Files\Amazon\AWSSAMCLI\bin\sam.cmd"
   --stack-name fogmode-stack `
   --s3-bucket fogmode-sam-deploy-019418280174 `
   --capabilities CAPABILITY_IAM
+```
+
 After deployment:
 
-Copy ApiUrl and AlertsTopicURN from CloudFormation → fogmode-stack → Outputs.
+1. Copy `ApiUrl` and `AlertsTopicURN` from **CloudFormation -> `fogmode-stack` -> Outputs**.
+2. Subscribe your email to `AlertsTopicURN` in **Amazon SNS** and click **Confirm subscription** in your inbox.
+3. Verify the API round-trip:
 
-Subscribe your email to AlertsTopicURN in Amazon SNS and click Confirm subscription in your inbox.
-
-Verify the API round-trip:
-
-PowerShell
+```powershell
 $API = "<YOUR_API_URL>"
 Invoke-RestMethod -Method Post -Uri "$API/journeys" -ContentType "application/json" -Body '{"journeyId":"live-test-1","id":"live-test-1","title":"Secunderabad Jn -> Visakhapatnam Jn","date":"2026-12-20","overallRisk":"Critical"}'
 Invoke-RestMethod -Method Get -Uri "$API/journeys"
 Invoke-RestMethod -Method Delete -Uri "$API/journeys/live-test-1"
-API Endpoints
+```
 
-Method & Route,Description
-GET /,Backend health check
-GET /api/search/train?q=...,Train search via Loko
-GET /api/search/station?q=...,Station search via Loko
-POST /api/train/schedule,Schedule retrieval & normalization
-POST /api/train/live-status,Destination-aware live status & replay protection
-POST /api/train/delay-history,Multi-format delay history normalization
-POST /api/station/schedule,Station schedule lookup
-POST /api/station/live,Live station departure/arrival feed
-POST /api/trains/between,Filtered alternative train suggestions
-GET /api/journeys,Retrieve saved journeys
-POST /api/journeys,Persist/sync a journey
-DELETE /api/journeys/:id,Delete a saved journey
-GET /api/holidays,Retrieve festival & holiday rush calendar
+---
+
+## API Endpoints
+
+| Method & Route | Description |
+| :--- | :--- |
+| `GET /` | Backend health check |
+| `GET /api/search/train?q=...` | Train search via Loko |
+| `GET /api/search/station?q=...` | Station search via Loko |
+| `POST /api/train/schedule` | Schedule retrieval & normalization |
+| `POST /api/train/live-status` | Destination-aware live status & replay protection |
+| `POST /api/train/delay-history` | Multi-format delay history normalization |
+| `POST /api/station/schedule` | Station schedule lookup |
+| `POST /api/station/live` | Live station departure/arrival feed |
+| `POST /api/trains/between` | Filtered alternative train suggestions |
+| `GET /api/journeys` | Retrieve saved journeys |
+| `POST /api/journeys` | Persist/sync a journey |
+| `DELETE /api/journeys/:id` | Delete a saved journey |
+| `GET /api/holidays` | Retrieve festival & holiday rush calendar |
+
+## Future Improvements & Known Limitations
+
+Telemetry Confidence & Staleness Scoring: Surface data-age badges and widen uncertainty bands when live feeds go dark during dense fog.
+
+Hysteresis & Quiet Hours: Add confidence-weighted alert thresholds and user-configurable snooze/quiet windows to prevent borderline flapping.
+
+Crowdsourced Platform Signals: Fuse official/historical platform data with opt-in passenger reports for last-minute junction shifts.
+
+Production Auth & API Hardening: Add Cognito/JWT auth, rate limiting, strict CORS, and least-privilege IAM roles (replacing open hackathon demo settings) before public rollout.
+
+Multi-Modal Transit Feeds: Integrate live city bus/metro APIs for inter-station transfers instead of relying solely on distance/time-of-day heuristics.
