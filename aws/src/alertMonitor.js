@@ -57,7 +57,6 @@ function estimateConnectionProb(journey, effectiveDelayMins, transferP80Mins) {
   return Math.max(0.05, Math.min(0.98, 0.5 + slack / 40));
 }
 
-// Replace evaluateAlertPolicy and the payload/subject block in aws/src/alertMonitor.js
 function evaluateAlertPolicy(journey, nowMs = Date.now()) {
   const now = new Date(nowMs);
   const firstLeg = Array.isArray(journey.legs) ? journey.legs[0] : null;
@@ -189,43 +188,41 @@ exports.handler = async () => {
 
     if (policy.shouldAlert && topicArn) {
       const notificationIntent =
-  policy.tier === "INTERRUPT"
-    ? policy.isStale
-      ? "STALE_CRITICAL_INTERRUPT"
-      : "CONFIRMED_MISS_INTERRUPT"
-    : policy.tier === "SOFT_HEADS_UP"
-      ? "STALE_DATA_HEADS_UP"
-      : "REASSURANCE_DIGEST";
+        policy.tier === "INTERRUPT"
+          ? policy.isStale
+            ? "STALE_CRITICAL_INTERRUPT"
+            : "CONFIRMED_MISS_INTERRUPT"
+          : policy.tier === "SOFT_HEADS_UP"
+            ? "STALE_DATA_HEADS_UP"
+            : "REASSURANCE_DIGEST";
 
-const subject =
-  notificationIntent === "CONFIRMED_MISS_INTERRUPT"
-    ? `Fog Mode Alert: Connection at Risk (${Math.round(policy.pMake * 100)}% make, ${policy.minsLeft}m left)`
-    : notificationIntent === "STALE_CRITICAL_INTERRUPT"
-      ? `Fog Mode Urgent Heads-Up (Stale Data): Wider Buffer Triggered (${policy.dataAgeMins}m old)`
-      : policy.tier === "SOFT_HEADS_UP"
-        ? `Fog Mode Heads-Up (Not Confirmed): Stale Telemetry (${policy.dataAgeMins}m old)`
-        : `Fog Mode Update: Connection ${policy.nextState}`;
+      const subject =
+        notificationIntent === "CONFIRMED_MISS_INTERRUPT"
+          ? `Fog Mode Alert: Connection at Risk (${Math.round(policy.pMake * 100)}% make, ${policy.minsLeft}m left)`
+          : notificationIntent === "STALE_CRITICAL_INTERRUPT"
+            ? `Fog Mode Urgent Heads-Up (Stale Data): Wider Buffer Triggered (${policy.dataAgeMins}m old)`
+            : policy.tier === "SOFT_HEADS_UP"
+              ? `Fog Mode Heads-Up (Not Confirmed): Stale Telemetry (${policy.dataAgeMins}m old)`
+              : `Fog Mode Update: Connection ${policy.nextState}`;
 
-       const payload = {
-  journeyId: journey.journeyId,
-  title: journey.title,
-  date: journey.date,
-  tier: policy.tier,
-  alertState: policy.nextState,
-  connectionSuccessProb: policy.pMake,
-  effectiveDelayMins: policy.effectiveDelayMins,
-  minsLeft: policy.minsLeft,
-  pointOfNoReturn: policy.pointOfNoReturn,
-  staleTelemetry: policy.isStale,
-  missingTimestamp: policy.missingTimestamp,
-  telemetryConfidence: policy.telemetryConfidence,
-  stalenessFactor: policy.stalenessFactor,
-  dataAgeMins: policy.dataAgeMins,
-  nextPollIntervalMins: policy.intervalMins,
-  disclaimer: "Schedule/reliability estimate only — live berth & seat availability not confirmed."
-};
-
-
+      const payload = {
+        journeyId: journey.journeyId,
+        title: journey.title,
+        date: journey.date,
+        tier: policy.tier,
+        alertState: policy.nextState,
+        connectionSuccessProb: policy.pMake,
+        effectiveDelayMins: policy.effectiveDelayMins,
+        minsLeft: policy.minsLeft,
+        pointOfNoReturn: policy.pointOfNoReturn,
+        staleTelemetry: policy.isStale,
+        missingTimestamp: policy.missingTimestamp,
+        telemetryConfidence: policy.telemetryConfidence,
+        stalenessFactor: policy.stalenessFactor,
+        dataAgeMins: policy.dataAgeMins,
+        nextPollIntervalMins: policy.intervalMins,
+        disclaimer: "Schedule/reliability estimate only — live berth & seat availability not confirmed."
+      };
 
       await sns.send(
         new PublishCommand({
